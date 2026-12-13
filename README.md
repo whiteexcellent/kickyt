@@ -4,6 +4,8 @@ Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli
 
 **İlk denemeyi gizli görünürlükle yapın.** Yalnızca yayımlama hakkına sahip olduğunuz içerikleri aktarın. KickYT, Kick veya YouTube ile bağlantılı resmî bir uygulama değildir.
 
+**[Adım adım kurulum ve Google OAuth rehberi](KURULUM.md)** · Windows kurulumu, test kullanıcıları, masaüstü JSON dosyası, 7 günlük oturum, ilk gizli test ve hata çözümleri.
+
 ## Hızlı kurulum
 
 1. [Kaynak kodu indirin](https://github.com/whiteexcellent/kickyt/archive/refs/heads/main.zip) ve ZIP dosyasını ayrı bir klasöre çıkarın.
