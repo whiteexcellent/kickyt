@@ -32,7 +32,7 @@ Kimlik bilgileri yerel klasörde saklanır. `client_secret.json`, `token.json`, 
 | Canlı kayıt | Bilgisayar açıkken yayını kaydeder. Kısa kesintilerde aynı kayda devam etmeyi dener. |
 | İndirilenler | Yerel dosyaları listeler ve Windows Gezgini’nde gösterir. |
 
-Panel, indirme yüzdesini kaydedilen video süresinden hesaplar. Dosya boyutları tahminidir. MP4 hazırlama ve YouTube yükleme ayrı aşamalardır. Yükleme bitmeden bilgisayarı kapatmayın. Kesilen yüklemeyi yeniden başlatmak YouTube Studio’da birden fazla bekleyen kayıt oluşturabilir.
+Panel, indirme yüzdesini kaydedilen video süresinden hesaplar. Dosya boyutları tahminidir. MP4 hazırlama ve YouTube yükleme ayrı aşamalardır. Yükleme bitmeden bilgisayarı kapatmayın. Kesilen yükleme, yeniden başlatıldığında kaldığı yerden devam eder. Oturumun süresi dolmuşsa baştan yüklenir.
 
 ## Ayarlar ve depolama
 

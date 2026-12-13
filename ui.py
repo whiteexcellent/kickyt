@@ -50,7 +50,7 @@ def state():
             if (d / "meta.json").exists():
                 m = kickyt.read_meta(d)
                 if m["state"] != "skipped":
-                    videos.append({k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded")})
+                    videos.append({k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")})
     image = BASE / cfg["thumbnail"]
     return {"config": cfg,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
@@ -79,7 +79,8 @@ def save(data):
     if cfg["backup_dir"] and not os.path.isdir(cfg["backup_dir"]):
         raise ValueError("Yedek klasörü bulunamadı.")
     (BASE / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    (BASE / "bolum.txt").write_text(str(max(1, int(data["next"]))))
+    if str(data["next"]) != str(data.get("next_was")):  # sadece elle değiştirildiyse
+        (BASE / "bolum.txt").write_text(str(max(1, int(data["next"]))))
     # Aktif yüklemeyi kesme. Yeni ayarlar bir sonraki başlatmada okunur.
 
 def local_files():

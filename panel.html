@@ -54,8 +54,8 @@ button:disabled{opacity:.5;cursor:default}.vod>div:first-of-type{flex:1;min-widt
 </main><div id="msg" role="status"></div>
 <script>
 const $=id=>document.getElementById(id), fields=["channel","title","next","description","privacy","mode","backup_dir"];
-const names={clip_upload:"Klip yükleniyor",queued:"Sırada",download:"İndirme bekleniyor veya sürüyor",recording:"Kaydediliyor",ended:"Hazırlanıyor",merged:"Yükleniyor",done:"Yüklendi",empty:"Boş"};
-let dirty=false, on=false, timer;
+const names={clip_upload:"Klip yükleniyor",queued:"Sırada",download:"İndirme bekleniyor veya sürüyor",recording:"Kaydediliyor",ended:"Hazırlanıyor",merged:"Yükleniyor",backup:"YouTube tamam, yedekleniyor",done:"Yüklendi",empty:"Boş"};
+let dirty=false, on=false, timer, loadedNext="";
 function say(t){$("msg").textContent=t;clearTimeout(timer);timer=setTimeout(()=>$("msg").textContent="",5000)}
 async function post(path,body={}){
   try{const r=await fetch("/"+path,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(body)});
@@ -164,7 +164,7 @@ async function refresh(){
   $("saveNotice").textContent=!s.running?"":"Kaydedilen ayarlar bir sonraki başlatmada uygulanır.";
   saved=s.config;single=s.single;files();
   on=s.running;archive();$("status").textContent=on?"● Çalışıyor":"Durdu";$("status").className="pill"+(on?" on":"");$("toggle").textContent=on?"Durdur":"Başlat";
-  if(!dirty){for(const f of fields)$(f).value=f==="next"?s.next:s.config[f];$("keep_files").checked=s.config.keep_files;preview()}
+  if(!dirty){loadedNext=String(s.next);for(const f of fields)$(f).value=f==="next"?s.next:s.config[f];$("keep_files").checked=s.config.keep_files;preview()}
   if(s.thumb){$("preview").style.backgroundImage=`url(/thumb?${s.thumb})`;$("preview").textContent=""}
   $("yt").textContent=s.token?"Bağlı ✓":s.auth_running?"Tarayıcıda giriş bekleniyor…":s.secret?"Dosya hazır, giriş yapılmadı.":"Önce client_secret.json yükle.";
   $("authlog").hidden=!s.auth_running;$("authlog").textContent=s.auth_log;
@@ -172,12 +172,14 @@ async function refresh(){
     if(!v){li.textContent="Henüz yükleme yok.";return li}
     const a=document.createElement("span");a.textContent=(v.episode?`Bölüm ${v.episode} · `:"")+`${v.title} (${v.date})`;
     const b=document.createElement("span");b.textContent=names[v.state]||v.state;
+    if(v.state==="merged"&&v.progress){b.textContent=(on?"Yükleniyor %":"Yarım kaldı %")+v.progress.percent;const p=document.createElement("progress");p.max=100;p.value=v.progress.percent;a.append(p)}
+    if(v.error&&v.state!=="done")a.append(element("div","Hata: "+v.error,"hint"));
     for(const id of Object.values(v.uploaded||{})){const l=document.createElement("a");l.href="https://youtu.be/"+encodeURIComponent(id);l.target="_blank";l.textContent=" izle";b.append(l)}
     li.append(a,b);return li}));
   $("log").textContent=s.log||"Henüz kayıt yok."}
 $("form").oninput=()=>{dirty=true;preview();updateSelection()};
-$("form").onsubmit=e=>{e.preventDefault();const b={keep_files:$("keep_files").checked};for(const f of fields)b[f]=$(f).value;post("save",b)};
-$("toggle").onclick=()=>{if(!on||confirm("Durdurmak devam eden aktarımı keser. Tekrar başlatıldığında yeni bir YouTube kaydı oluşabilir. Durdurulsun mu?"))post(on?"stop":"start")};
+$("form").onsubmit=e=>{e.preventDefault();const b={keep_files:$("keep_files").checked,next_was:loadedNext};for(const f of fields)b[f]=$(f).value;post("save",b)};
+$("toggle").onclick=()=>{if(!on||confirm("Durdurmak devam eden aktarımı keser. Yükleme tekrar başlatınca kaldığı yerden sürer, indirme baştan başlar. Durdurulsun mu?"))post(on?"stop":"start")};
 for(const id of ["thumb","secret"])$(id).onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>post(id,{data:r.result.split(",")[1]});r.readAsDataURL(f)};
 refresh();setInterval(refresh,3000);
 </script></html>

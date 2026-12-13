@@ -48,7 +48,13 @@ def read_meta(d):
 def write_meta(d, meta):
     tmp = d / "meta.tmp"
     tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(d / "meta.json")
+    for attempt in range(20):
+        try:
+            return tmp.replace(d / "meta.json")
+        except PermissionError:  # Windows: panel o an dosyayı okuyor
+            if attempt == 19:
+                raise
+            time.sleep(0.1)
 
 # ---------- kayıt ----------
 def probe(url):
@@ -144,6 +150,20 @@ def queue_vod(root, v, state="download"):
                        "duration": v.get("duration") or 0, "uploaded": {}})
     return d
 
+def require_space(folder, need):
+    free = shutil.disk_usage(folder).free
+    if free < need:
+        raise RuntimeError(f"Disk yetersiz: {need / 1e9:.1f} GB gerekli, {free / 1e9:.1f} GB boş.")
+
+def download_size(cfg, channel_id, meta):
+    """İndirme + birleştirme için gereken tahmini yer."""
+    try:
+        import archive
+        rate = archive.estimate(channel_id, meta["id"], cfg["quality"])[1]
+    except Exception:
+        rate = 8_000_000
+    return int(rate * meta["duration"] / 8 * 2.1) + 1_000_000_000
+
 def media_seconds(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
                         "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True)
@@ -159,6 +179,8 @@ def download(d, cfg):
     if not playlist.startswith("https://"):
         raise RuntimeError("Kick bu kayıt için oynatma adresi vermedi.")
     url = "hls://" + playlist
+    part.unlink(missing_ok=True)
+    require_space(d, download_size(cfg, channel_id, meta))
     log.info("VOD indiriliyor: %s", meta["title"])
     result = subprocess.run(STREAMLINK + ["--loglevel", "warning", "--force", "--stream-segment-attempts", "10",
                                  "--stream-timeout", "360", "--stream-segment-timeout", "30",
@@ -170,7 +192,29 @@ def download(d, cfg):
         raise RuntimeError(f"VOD eksik indi: {got:.0f} / {meta['duration']:.0f} sn")
     part.replace(d / "ham_1.ts")
     meta["state"] = "ended"
+    for key in ("error", "fails", "retry_at"):
+        meta.pop(key, None)
     write_meta(d, meta)
+
+def note_error(d, error):
+    meta = read_meta(d)
+    meta["error"] = str(error)[:300]
+    write_meta(d, meta)
+
+def try_download(d, cfg):
+    """Hata olursa giderek uzayan aralıkla tekrar dener, diğer yayınları engellemez."""
+    meta = read_meta(d)
+    if time.time() < meta.get("retry_at", 0):
+        return
+    try:
+        download(d, cfg)
+    except Exception as e:
+        log.exception("%s indirilemedi, sonra tekrar denenecek", d.name)
+        meta = read_meta(d)
+        meta["fails"] = meta.get("fails", 0) + 1
+        meta["retry_at"] = time.time() + min(60 * 2 ** min(meta["fails"], 6), 3600)
+        write_meta(d, meta)
+        note_error(d, e)
 
 def select_vods(cfg, root, ids):
     """Only accept finished videos returned by Kick for the configured channel."""
@@ -197,7 +241,7 @@ def advance_queue(cfg, root):
     waiting = []
     for file in sorted(root.glob("*/meta.json")):
         meta = read_meta(file.parent)
-        if meta["state"] in ("download", "ended", "merged"):
+        if meta["state"] in ("ended", "merged") or (meta["state"] == "download" and meta.get("fails", 0) < 3):
             return
         if meta["state"] == "queued" and meta.get("selected_channel") == cfg["channel"]:
             waiting.append((file.parent, meta))
@@ -228,7 +272,7 @@ def vod_loop(cfg, root):
                     continue
                 meta = read_meta(d)
                 if meta["state"] == "download" and meta.get("selected_channel", cfg["channel"]) == cfg["channel"]:
-                    download(d, cfg)
+                    try_download(d, cfg)
         except Exception:
             log.exception("VOD kontrolünde hata, tekrar denenecek")
         time.sleep(cfg["poll_seconds"])
@@ -239,15 +283,26 @@ def upload_latest(cfg, root):
         sys.exit("Bitmiş VOD bulunamadı (kanalda VOD açık mı?).")
     d = queue_vod(root, vods[-1])
     meta = read_meta(d)
+    if meta["state"] == "empty":
+        sys.exit("Son yayından video çıkmadı.")
     if meta["state"] == "queued":
         sys.exit("Bu yayın zaten sırada. Otomatik izlemeyi başlatın.")
     if meta["state"] == "done":
         sys.exit("Son VOD zaten yüklenmiş.")
-    if meta["state"] in ("skipped", "download"):
+    if meta["state"] == "skipped":
         meta["state"] = "download"
         write_meta(d, meta)
-        download(d, cfg)
-    process(d, cfg)
+    for attempt in range(1, 13):
+        try:
+            if read_meta(d)["state"] == "download":
+                download(d, cfg)
+            return process(d, cfg)
+        except Exception as e:
+            log.exception("Deneme %s/12 başarısız", attempt)
+            note_error(d, e)
+            if attempt == 12:
+                sys.exit("Yüklenemedi. Sorunu giderip tekrar deneyin.")
+            time.sleep(300)
 
 # ---------- birleştirme ----------
 def merge(d, part_hours):
@@ -257,6 +312,7 @@ def merge(d, part_hours):
         return False
     for old in d.glob("video_*.mp4"):
         old.unlink()
+    require_space(d, sum(p.stat().st_size for p in raws) + 500_000_000)
     lst = d / "liste.txt"
     lst.write_text("".join(f"file '{p.name}'\n" for p in raws), encoding="utf-8")
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
@@ -305,29 +361,61 @@ def clean_title(text, suffix=""):
     text = text.replace("<", "").replace(">", "").strip()
     return text[:100 - len(suffix)] + suffix
 
-def upload_file(yt, path, title, cfg, description):
+def network_errors():
+    import http.client
+    import httplib2
+    from google.auth.exceptions import TransportError
+    return (OSError, httplib2.HttpLib2Error, http.client.HTTPException, TransportError)
+
+def upload_file(yt, path, title, cfg, description, session=None, on_update=None):
+    """Kesintiye dayanıklı yükleme. session verilirse yarım kalan yerden devam eder."""
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
     body = {"snippet": {"title": title, "description": description,
                         "tags": cfg["tags"], "categoryId": cfg["category_id"]},
             "status": {"privacyStatus": cfg["privacy"], "selfDeclaredMadeForKids": False}}
-    req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(
-        str(path), mimetype="video/mp4", chunksize=16 * 1024 * 1024, resumable=True))
-    response, fails, shown = None, 0, -10
+    size = path.stat().st_size
+
+    def new_request(uri=None):
+        req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(
+            str(path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True))
+        if uri:  # önce sunucuya "nerede kalmıştık" diye sorar
+            req.resumable_uri = uri
+            req._in_error_state = True
+        return req
+
+    saved = session["uri"] if session and session.get("size") == size else None
+    req = new_request(saved)
+    response, fails, restarts, shown, percent = None, 0, 0, -10, 0
     while response is None:
+        error = None
         try:
             status, response = req.next_chunk()
             fails = 0
-            if status and int(status.progress() * 100) >= shown + 10:
-                shown = int(status.progress() * 100)
-                log.info("%s: %%%d", path.name, shown)
-        except (HttpError, OSError) as e:
-            code = getattr(getattr(e, "resp", None), "status", None)
-            fails += 1
-            if (code and code < 500) or fails > 10:
+            if status:
+                percent = int(status.progress() * 100)
+                if percent >= shown + 10:
+                    shown = percent
+                    log.info("%s: %%%d", path.name, percent)
+        except HttpError as e:
+            code = e.resp.status
+            if code in (404, 410) and req.resumable_uri and restarts < 2:
+                log.warning("Yükleme oturumunun süresi dolmuş, baştan başlanıyor.")
+                req, restarts, percent = new_request(), restarts + 1, 0
+                continue
+            if code != 429 and code < 500:
                 raise
-            log.warning("Bağlantı hatası, tekrar deneniyor (%s): %s", fails, e)
-            time.sleep(min(2 ** fails, 300))
+            error = e
+        except network_errors() as e:
+            error = e
+        if on_update and response is None:
+            on_update({"uri": req.resumable_uri, "size": size} if req.resumable_uri else None, percent)
+        if error:
+            fails += 1
+            if fails > 100:  # en az 8 saatlik kesinti
+                raise error
+            log.warning("Bağlantı hatası, tekrar deneniyor (%s): %s", fails, error)
+            time.sleep(min(2 ** min(fails, 9), 300))
     return response["id"]
 
 def backup(videos, meta, target):
@@ -361,15 +449,28 @@ def process(d, cfg, client=youtube_client):
         if video.name in meta["uploaded"]:
             continue
         suffix = f" (Kısım {i}/{len(videos)})" if len(videos) > 1 else ""
+        def on_update(session, percent, name=video.name):
+            if session:
+                meta.setdefault("sessions", {})[name] = session
+            meta["progress"] = {"name": name, "percent": percent}
+            meta.pop("error", None)
+            write_meta(d, meta)
+
         vid = upload_file(client(), video, clean_title(cfg["title"].format(**values), suffix), cfg,
-                          cfg["description"].format(**values))
+                          cfg["description"].format(**values),
+                          session=meta.get("sessions", {}).get(video.name), on_update=on_update)
         meta["uploaded"][video.name] = vid
+        meta.get("sessions", {}).pop(video.name, None)
+        meta.pop("progress", None)
         write_meta(d, meta)
         log.info("Yüklendi: https://youtu.be/%s", vid)
         set_thumbnail(client(), vid, cfg)
     if cfg["backup_dir"]:  # hata olursa dosya silinmez, sonra tekrar denenir
+        meta["state"] = "backup"
+        write_meta(d, meta)
         backup(videos, meta, Path(cfg["backup_dir"]))
     meta["state"] = "done"
+    meta.pop("error", None)
     write_meta(d, meta)
     if not cfg["keep_files"]:
         for video in videos:
@@ -380,11 +481,15 @@ def upload_loop(cfg, root):
         wait = 30
         for d in sorted(root.iterdir()):
             try:
-                if (d / "meta.json").exists() and read_meta(d)["state"] in ("ended", "merged"):
+                if (d / "meta.json").exists() and read_meta(d)["state"] in ("ended", "merged", "backup"):
                     process(d, cfg)
-            except Exception:
-                log.exception("%s yüklenemedi, 30 dakika sonra tekrar denenecek", d.name)
-                wait = 1800
+            except Exception as e:
+                log.exception("%s işlenemedi, 5 dakika sonra tekrar denenecek", d.name)
+                wait = 300
+                try:
+                    note_error(d, e)
+                except Exception:
+                    log.exception("Hata bilgisi yazılamadı")
         time.sleep(wait)
 
 # ---------- giriş ----------
