@@ -369,16 +369,22 @@ def network_errors():
 
 def upload_file(yt, path, title, cfg, description, session=None, on_update=None):
     """Kesintiye dayanıklı yükleme. session verilirse yarım kalan yerden devam eder."""
+    from googleapiclient.http import MediaIoBaseUpload
+    with path.open("rb") as stream:
+        media = MediaIoBaseUpload(stream, mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+        return _upload_media(yt, media, path, title, cfg, description, session, on_update)
+
+
+def _upload_media(yt, media, path, title, cfg, description, session, on_update):
     from googleapiclient.errors import HttpError
-    from googleapiclient.http import MediaFileUpload
     body = {"snippet": {"title": title, "description": description,
                         "tags": cfg["tags"], "categoryId": cfg["category_id"]},
             "status": {"privacyStatus": cfg["privacy"], "selfDeclaredMadeForKids": False}}
-    size = path.stat().st_size
+    size = media.size()
 
     def new_request(uri=None):
-        req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(
-            str(path), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True))
+        media.stream().seek(0)
+        req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
         if uri:  # önce sunucuya "nerede kalmıştık" diye sorar
             req.resumable_uri = uri
             req._in_error_state = True

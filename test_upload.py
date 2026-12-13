@@ -59,6 +59,16 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.upload(server), "VID")
         self.assertEqual((server.sessions, server.puts), (1, 4))
 
+    def test_interrupted_upload_releases_file(self):
+        server = Server(fail=(2, KeyboardInterrupt()))
+        try:
+            self.upload(server)
+        except KeyboardInterrupt:
+            # Windows must allow deletion even while the traceback holds the request.
+            self.video.unlink()
+        else:
+            self.fail("Expected an interrupted upload")
+
     def test_resume_after_restart(self):
         server = Server(fail=(2, KeyboardInterrupt()))
         saved = []
