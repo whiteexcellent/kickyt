@@ -1,0 +1,4 @@
+streamlink>=8.6
+google-api-python-client
+google-auth-oauthlib
+curl_cffi

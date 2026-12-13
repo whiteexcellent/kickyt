@@ -1,0 +1,21 @@
+{
+  "channel": "",
+  "mode": "vod",
+  "quality": "best",
+  "privacy": "private",
+  "title": "Yayın Tekrarı Bölüm {bolum}",
+  "first_episode": 1,
+  "thumbnail": "kapak.jpg",
+  "description": "{date} tarihli Kick yayını.\nCanlı izle: https://kick.com/{channel}",
+  "tags": [
+    "kick",
+    "yayın tekrarı"
+  ],
+  "category_id": "20",
+  "poll_seconds": 60,
+  "grace_minutes": 10,
+  "part_hours": 11,
+  "keep_files": false,
+  "backup_dir": "",
+  "data_dir": "kayitlar"
+}
