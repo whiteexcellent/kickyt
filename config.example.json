@@ -17,5 +17,13 @@
   "part_hours": 11,
   "keep_files": false,
   "backup_dir": "",
-  "data_dir": "kayitlar"
+  "data_dir": "kayitlar",
+  "channels": [],
+  "schedule": "",
+  "notifications": false,
+  "manual_vods": [],
+  "archive_pages": 20,
+  "channel_settings": {},
+  "min_free_gb": 1,
+  "max_storage_gb": 0
 }

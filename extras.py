@@ -1,0 +1,136 @@
+"""Channel plans, daily local-time windows and non-destructive clip exports."""
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import threading
+
+_TIME = r"(?:[01]\d|2[0-3]):[0-5]\d"
+_export_lock = threading.Lock()
+
+
+def validate_schedule(value):
+    if value == "":
+        return value
+    if not isinstance(value, str) or not re.fullmatch(f"{_TIME}-{_TIME}", value, re.ASCII):
+        raise ValueError("Saat aralığı 22:00-07:00 biçiminde olmalı.")
+    if value[:5] == value[6:]:
+        raise ValueError("Saatler farklı olmalı. Her zaman çalışması için aralığı boş bırakın.")
+    return value
+
+
+def allowed(cfg, now=None):
+    """Permit new work at the start minute, exclude the end minute."""
+    schedule = validate_schedule(cfg.get("schedule", ""))
+    if not schedule:
+        return True
+    start, end = schedule.split("-")
+    clock = (now or datetime.now()).strftime("%H:%M")
+    if start < end:
+        return start <= clock < end
+    return clock >= start or clock < end
+
+
+def additional_channels(primary, names):
+    if not isinstance(names, list):
+        raise ValueError("Ek kanallar liste olmalı.")
+    result = []
+    for name in names:
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", name.strip()):
+            raise ValueError("Ek kanal için bağlantı yerine Kick kullanıcı adını girin.")
+        slug = name.strip().lower()
+        if slug != primary.lower() and slug not in result:
+            result.append(slug)
+    return result
+
+
+def channels(cfg):
+    """Build each profile from the same unmodified global configuration."""
+    from automation import channel_config
+    primary = cfg["channel"]
+    profiles = [channel_config(cfg, primary)]
+    names = additional_channels(primary, cfg.get("channels", []))
+    if names and profiles[0].get("mode", "vod") != "vod":
+        raise ValueError("Canlı kayıt tek kanallıdır. Ek kanalları kaldırın veya ana kanalı VOD yapın.")
+    for name in names:
+        profile = channel_config(cfg, name)
+        if profile.get("mode", "vod") != "vod":
+            raise ValueError(f"Ek kanal {name} için VOD yöntemi gerekli.")
+        profiles.append(profile)
+    return profiles
+
+
+def _duration(path):
+    probe = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=duration", "-of", "json", str(path)], timeout=45)
+    streams = json.loads(probe)["streams"]
+    if not streams:
+        raise ValueError("Dosyada görüntü bulunamadı.")
+    length = float(streams[0]["duration"])
+    if not math.isfinite(length) or length <= 0:
+        raise ValueError("Dosyanın süresi okunamadı.")
+    return length
+
+
+def _encode(command, folder, cfg):
+    """Stop and reap FFmpeg before removing the staging directory on any failure."""
+    from automation import require_space
+    process = subprocess.Popen(command)
+    try:
+        while True:
+            try:
+                code = process.wait(timeout=0.25)
+                break
+            except subprocess.TimeoutExpired:
+                # The growing staging file already counts towards recorded usage.
+                # Keep a write buffer free even when the configured reserve is 0.
+                require_space(folder, 32_000_000, cfg)
+        if code:
+            raise subprocess.CalledProcessError(code, command)
+    finally:
+        if process.poll() is None:
+            try:
+                process.kill()
+            finally:
+                process.wait()
+
+
+def export_clip(source, start, end, mute=False, cfg=None):
+    """Re-encode selected frame range, never change the source or upload manifest."""
+    source = Path(source)
+    if type(mute) is not bool:
+        raise ValueError("Ses seçimi geçersiz.")
+    if not all(type(x) in (float, int) and math.isfinite(x) for x in (start, end)) or not 0 <= start < end:
+        raise ValueError("Başlangıç ve bitiş saniyelerini kontrol edin.")
+    if not _export_lock.acquire(blocking=False):
+        raise RuntimeError("Başka bir klip hazırlanıyor.")
+    try:
+        length = _duration(source)
+        if end > length + 0.001:
+            raise ValueError("Bitiş zamanı video süresini aşıyor.")
+        from automation import require_space
+        cfg = cfg or {}
+        estimate = math.ceil(source.stat().st_size * (end - start) / length)
+        require_space(source.parent, estimate + 32_000_000, cfg)
+        with tempfile.TemporaryDirectory(prefix=".clip-", dir=source.parent) as temp:
+            video = Path(temp) / "output.mp4"
+            audio = ["-an"] if mute else ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+            _encode([
+                "ffmpeg", "-nostdin", "-v", "error", "-n", "-ss", f"{start:.6f}",
+                "-i", str(source), "-t", f"{end - start:.6f}", "-map", "0:v:0",
+                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "18",
+                *audio, "-movflags", "+faststart", str(video),
+            ], source.parent, cfg)
+            if abs(_duration(video) - (end - start)) > 0.15:
+                raise RuntimeError("Klip süresi doğrulanamadı.")
+            require_space(source.parent, 0, cfg)
+            # The upload queue only considers video_*.mp4.
+            output = source.with_name(f"klip_{source.stem}_{Path(temp).name[6:]}.mp4")
+            video.rename(output)
+            return output
+    finally:
+        _export_lock.release()

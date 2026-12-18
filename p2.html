@@ -1,0 +1,110 @@
+<template id="extrasTemplate">
+  <section>
+    <h2>Kanallar ve çalışma saatleri</h2>
+    <form id="extraPrefs">
+      <label for="extraSlugs">Ek Kick kanalları (virgülle ayırın)</label>
+      <input id="extraSlugs" placeholder="kanal_2, kanal_3">
+      <p class="hint">VOD izlemede tüm kanallar bağlı YouTube hesabına aktarılır. Canlı kayıt için ek kanal listesini boş bırakın.</p>
+      <div class="row">
+        <div><label for="extraStart">Başlangıç</label><input type="time" id="extraStart"></div>
+        <div><label for="extraEnd">Bitiş</label><input type="time" id="extraEnd"></div>
+      </div>
+      <p class="hint">Bilgisayarın yerel saati kullanılır. Gece yarısını aşabilirsiniz. Gün boyu çalıştırmak için iki alanı da temizleyin. Başlamış işler kesilmez.</p>
+      <label><input type="checkbox" id="extraNotify">Panel açıkken tamamlanan ve sorunlu işler için tarayıcı bildirimi göster</label>
+      <div class="actions"><button>İzleme tercihlerini kaydet</button></div>
+      <p id="extraStatus" class="hint" role="status"></p>
+    </form>
+  </section>
+  <section>
+    <h2>Klip oluştur</h2>
+    <p class="hint">Tamamlanan, bilgisayarda saklanan MP4’ten yeni bir dosya oluşturur. Orijinali korur. Klip YouTube’a gönderilmez.</p>
+    <form id="extraClip">
+      <label for="extraVideo">Yerel video</label>
+      <select id="extraVideo" required></select>
+      <div class="row">
+        <div><label for="clipStart">Başlangıç (sn)</label><input type="number" min="0" step="0.001" value="0" required id="clipStart"></div>
+        <div><label for="clipEnd">Bitiş (sn)</label><input type="number" min="0.001" step="0.001" required id="clipEnd"></div>
+      </div>
+      <label><input type="checkbox" id="extraMute">Sesi kaldır</label>
+      <div class="actions"><button id="extraExport">Klibi kaydet</button><button type="button" id="extraReload">Listeyi yenile</button></div>
+      <p class="hint" id="clipStatus" role="status"></p>
+    </form>
+  </section>
+</template>
+<script>
+(()=>{
+  const get=id=>document.getElementById(id);
+  const mount=get("p2mount");
+  mount.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:16px;min-width:0";
+  mount.append(get("extrasTemplate").content.cloneNode(true));
+  let primary, enabled=false, previous=null;
+  async function request(name,body){
+    const response=await fetch("/p2/"+name,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(body)});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||"İşlem başarısız.");
+    return result;
+  }
+  async function loadVideos(){
+    try{
+      const response=await fetch("/files");
+      if(!response.ok)throw Error();
+      const keep=get("extraVideo").value;
+      const options=(await response.json()).filter(f=>f.state==="done"&&/^video_[0-9]+\.mp4$/.test(f.name))
+        .map(f=>new Option([f.title,f.date,f.name].join(" · "),f.key,false,f.key===keep));
+      get("extraVideo").replaceChildren(...(options.length?options:[new Option("Saklanan MP4 yok","")]));
+    }catch{get("clipStatus").textContent="Yerel dosyalara ulaşılamadı."}
+  }
+  get("extraReload").onclick=loadVideos;
+  window.onP2State=s=>{
+    if(primary!==s.config.channel){
+      primary=s.config.channel;
+      const [start="",end=""]=(s.config.schedule||"").split("-");
+      get("extraSlugs").value=(s.config.channels||[]).join(", ");
+      get("extraStart").value=start;
+      get("extraEnd").value=end;
+      enabled=get("extraNotify").checked=!!s.config.notifications;
+      previous=null;
+      loadVideos();
+    }
+    const current=new Map();
+    for(const v of s.videos){
+      const status=v.state==="done"?"Tamamlandı":v.error||["needs_review","empty"].includes(v.state)?"Kontrol gerekli":"";
+      current.set(v.key,status);
+      if(previous && status && previous.get(v.key)!==status){
+        if(v.state==="done")loadVideos();
+        if(enabled && window.Notification?.permission==="granted"){
+          try{new Notification("KickYT · "+status,{body:[v.channel,v.title].join(" · "),tag:v.key})}
+          catch{get("extraStatus").textContent="Tarayıcı bildirimi gösterilemedi."}
+        }
+      }
+    }
+    previous=current;
+  };
+  get("extraPrefs").onsubmit=async event=>{
+    event.preventDefault();
+    const status=get("extraStatus");
+    try{
+      const start=get("extraStart").value, end=get("extraEnd").value;
+      const notifications=get("extraNotify").checked;
+      if(notifications && (!window.Notification || await Notification.requestPermission()!=="granted"))
+        throw Error("Bildirimler için tarayıcı izni gerekiyor. Tercihler kaydedilmedi.");
+      await request("settings",{channel:primary,notifications,schedule:start||end?start+"-"+end:"",
+        channels:get("extraSlugs").value.split(",").map(x=>x.trim()).filter(Boolean)});
+      enabled=notifications;
+      status.textContent="Kaydedildi. Yeni kanallar ve saatler izleme yeniden başlatılınca uygulanır.";
+    }catch(e){status.textContent=e.message}
+  };
+  get("extraClip").onsubmit=async event=>{
+    event.preventDefault();
+    const button=get("extraExport"), status=get("clipStatus");
+    button.disabled=true;
+    status.textContent="Klip hazırlanıyor…";
+    try{
+      const result=await request("clip",{key:get("extraVideo").value,start:Number(get("clipStart").value),
+        end:Number(get("clipEnd").value),mute:get("extraMute").checked});
+      status.textContent="Kayıt klasörüne kaydedildi · "+result.file;
+    }catch(e){status.textContent=e.message}
+    finally{button.disabled=false}
+  };
+})();
+</script>

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import kickyt
+import automation
 
 lock = threading.Lock()
 cache = {}
@@ -90,8 +91,13 @@ def probe(path, duration):
 def snapshot(cfg):
     if not cfg["channel"]:
         return dict(channel="", loading=False, error=None, rows=[], local={})
-    key = cfg["channel"], cfg["quality"]
+    cfg = automation.channel_config(cfg)
+    key = (cfg["channel"], cfg["quality"], cfg.get("archive_pages", 20),
+           tuple(map(str, cfg.get("manual_vods", []))))
     with lock:
+        for old in list(cache):
+            if not cache[old].get("loading") and time.monotonic() >= cache[old]["expires"]:
+                del cache[old]
         entry = cache.setdefault(key, {"rows": [], "expires": 0})
         if not entry.get("loading") and time.monotonic() >= entry["expires"]:
             entry["loading"] = True
@@ -102,6 +108,8 @@ def snapshot(cfg):
     for file in (kickyt.BASE / cfg["data_dir"]).glob("vod_*/meta.json"):
         try:
             m = kickyt.read_meta(file.parent)
+            if m.get("selected_channel", key[0]).lower() != key[0]:
+                continue
             item = dict(state=m["state"], title=m["title"], seconds=m.get("duration"), date=m["date"])
             if item["state"] == "download":
                 part = file.parent / "indiriliyor.part"

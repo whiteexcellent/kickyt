@@ -43,7 +43,8 @@ class UploadTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.dir = Path(folder.name)
+        self.dir = Path(folder.name) / "task"
+        self.dir.mkdir()
         self.video = self.dir / "video_00.mp4"
         self.video.write_bytes(b"x" * (20 * 1024 * 1024))
         sleep = patch.object(kickyt.time, "sleep")
@@ -113,7 +114,11 @@ class UploadTests(unittest.TestCase):
             kickyt.process(self.dir, cfg)
         self.assertEqual(kickyt.read_meta(self.dir)["state"], "backup")
         self.assertTrue(self.video.exists())
-        kickyt.process(self.dir, dict(cfg, backup_dir=""))
+        from unittest.mock import Mock
+        client = Mock()
+        client().videos().list().execute.return_value = {"items": [{"id": "VID",
+            "status": {"uploadStatus": "processed"}, "processingDetails": {"processingStatus": "succeeded"}}]}
+        kickyt.process(self.dir, dict(cfg, backup_dir=""), client)
         self.assertEqual(kickyt.read_meta(self.dir)["state"], "done")
 
 

@@ -19,3 +19,15 @@ bolum.txt
 .idea/
 .DS_Store
 Thumbs.db
+
+.venv-build/
+build/
+dist/
+KickYT.spec
+*.sqlite*
+*.db*
+.worker.lock
+.hls.jsonl
+
+*.json.tmp
+*.counter.tmp

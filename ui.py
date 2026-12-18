@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """kickyt kontrol paneli: python ui.py (sadece bu bilgisayardan erişilir)."""
-import atexit, base64, json, os, signal, subprocess, sys, threading, webbrowser
+import shutil, base64, json, os, signal, subprocess, sys, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import kickyt
 import archive
+import automation
+import desktop
+import p2_ui
+import extras
+import durable
+
+TRAY = False
 
 BASE = kickyt.BASE
 PORT = 8766
@@ -13,13 +20,62 @@ lock = threading.Lock()
 def running(name):
     return name in jobs and jobs[name].poll() is None
 
+def token_problem():
+    """Local readiness only. A valid refresh token can renew expired access."""
+    try:
+        token = json.loads(kickyt.TOKEN.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "Önce YouTube ile giriş yapın."
+    except (ValueError, OSError):
+        return "YouTube bağlantı dosyası okunamadı. Yeniden giriş yapın."
+    scopes = token.get("scopes") if isinstance(token, dict) else None
+    if not isinstance(scopes, list) or not all(scope in scopes for scope in kickyt.SCOPES):
+        return "YouTube işleme kontrolü için okuma ve yükleme izinleri gerekli. Yeniden giriş yapın."
+    if not all(isinstance(token.get(key), str) and token[key]
+               for key in ("refresh_token", "client_id", "client_secret")):
+        return "YouTube oturumu yenilenemiyor. Yeniden giriş yapın."
+    account = token.get("kickyt_account")
+    if not isinstance(account, str) or not account.strip():
+        return "YouTube kanal kimliği eksik. Hesabı doğrulamak için yeniden giriş yapın."
+    if kickyt.SECRETS.is_file():
+        try:
+            installed = json.loads(kickyt.SECRETS.read_text(encoding="utf-8"))["installed"]
+            if installed["client_id"] != token["client_id"]:
+                return "Google istemcisi değişti. YouTube ile yeniden giriş yapın."
+        except (ValueError, KeyError, TypeError, OSError):
+            return "Google istemci dosyası geçersiz. Dosyayı yeniden seçin."
+    return ""
+
+
+def require_login():
+    if running("auth"):
+        raise ValueError("YouTube giriş işleminin tamamlanmasını bekleyin.")
+    issue = token_problem()
+    if issue:
+        raise ValueError(issue)
+
+
 def start(name, args):
+    if name == "worker":
+        require_login()
+    elif name == "auth" and running("worker"):
+        raise ValueError("YouTube hesabını değiştirmeden önce izlemeyi durdurun.")
     if running(name):
         return
+    cfg = config()
+    profiles = extras.channels(cfg) if name == "worker" else []
+    # Return immediate feedback if a CLI process already owns this folder.
+    # The subprocess takes its own lock before doing any work.
+    with durable.worker_lock(BASE / cfg["data_dir"]):
+        pass
     with open(BASE / f"{name}.out", "w", encoding="utf-8") as out:
-        jobs[name] = subprocess.Popen([sys.executable, str(BASE / "kickyt.py"), *args],
+        jobs[name] = subprocess.Popen(desktop.launch_command(worker=True) + args,
                                       stdout=out, stderr=out, start_new_session=True,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    jobs[name].profiles = profiles
+
 
 def stop(name):
     if not running(name):
@@ -35,27 +91,60 @@ def config():
     f = BASE / "config.json"
     return {**kickyt.DEFAULTS, **(json.loads(f.read_text(encoding="utf-8")) if f.exists() else {})}
 
+def active_config(cfg):
+    return automation.channel_config(cfg) if cfg["channel"] else cfg
+
+
+def cover_path(cfg):
+    image = BASE / cfg["thumbnail"]
+    if image == BASE:
+        return image
+    if (image.parent != BASE or image.suffix.lower() not in (".jpg", ".jpeg", ".png")
+            or image.is_symlink() or ":" in image.name):
+        raise ValueError("Kapak, uygulama klasöründe bir JPG veya PNG olmalı.")
+    return image
+
+
+def panel_bytes():
+    template = (desktop.ASSETS / "panel.html").read_text(encoding="utf-8")
+    extra = (desktop.ASSETS / "p2.html").read_text(encoding="utf-8")
+    return template.replace("<!-- P2 -->", extra).encode()
+
+
 def tail(path, n=60):
     if not path.exists():
         return ""
-    return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    with path.open("rb") as source:
+        source.seek(max(0, source.seek(0, 2) - 65536))
+        return "\n".join(source.read().decode("utf-8", errors="replace").splitlines()[-n:])
 
 def state():
     cfg = config()
+    active = active_config(cfg)
     counter = BASE / "bolum.txt"
     videos = []
     root = BASE / cfg["data_dir"]
+    covers = automation.thumbnail_errors(root) if root.exists() else {}
     if root.exists():
         for d in sorted(root.iterdir(), reverse=True):
             if (d / "meta.json").exists():
                 m = kickyt.read_meta(d)
                 if m["state"] != "skipped":
-                    videos.append({k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")})
-    image = BASE / cfg["thumbnail"]
-    return {"config": cfg,
+                    videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
+                                   **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")}})
+                    videos[-1]["thumbnail_error"] = ", ".join(
+                        covers[vid] for vid in m.get("uploaded", {}).values() if vid in covers)
+    image = cover_path(active)
+    issue = token_problem()
+    profiles = getattr(jobs.get("worker"), "profiles", []) if running("worker") else []
+    return {"config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
+            "free": shutil.disk_usage(root if root.exists() else BASE).free,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
             "running": running("worker"), "auth_running": running("auth"),
-            "secret": kickyt.SECRETS.exists(), "token": kickyt.TOKEN.exists(),
+            "secret": kickyt.SECRETS.exists(), "token": not issue, "token_issue": issue,
+            "watching": [{"channel": profile["channel"], "privacy": profile["privacy"],
+                          "mode": profile["mode"], "schedule": profile.get("schedule", "")}
+                         for profile in profiles],
             "thumb": int(image.stat().st_mtime) if image.is_file() else 0,
             "single": running("worker") and jobs["worker"].args[-1] == "son", "videos": videos,
             "log": tail(BASE / "worker.out") or tail(BASE / "kickyt.log"),
@@ -78,9 +167,26 @@ def save(data):
                privacy=data["privacy"], mode=data["mode"], keep_files=bool(data["keep_files"]), backup_dir=str(data["backup_dir"]).strip().strip('"'))
     if cfg["backup_dir"] and not os.path.isdir(cfg["backup_dir"]):
         raise ValueError("Yedek klasörü bulunamadı.")
-    (BASE / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    for key in ("min_free_gb", "max_storage_gb"):
+        if key in data:
+            cfg[key] = float(data[key])
+    if "archive_pages" in data:
+        cfg["archive_pages"] = int(data["archive_pages"])
+    if "manual_vods" in data:
+        cfg["manual_vods"] = [v.strip() for v in data["manual_vods"].splitlines() if v.strip()]
+    if "channel_settings" in data:
+        cfg["channel_settings"] = json.loads(data["channel_settings"] or "{}")
+    automation.validate_settings(cfg)
+    extras.channels(cfg)
+    cover_path(automation.channel_config(cfg))
+    for profile in cfg.get("channel_settings", {}):
+        cover_path(automation.channel_config(cfg, profile))
+    next_episode = max(1, int(data["next"]))
+    temp = BASE / "config.json.tmp"
+    temp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    temp.replace(BASE / "config.json")
     if str(data["next"]) != str(data.get("next_was")):  # sadece elle değiştirildiyse
-        (BASE / "bolum.txt").write_text(str(max(1, int(data["next"]))))
+        (BASE / "bolum.txt").write_text(str(next_episode))
     # Aktif yüklemeyi kesme. Yeni ayarlar bir sonraki başlatmada okunur.
 
 def local_files():
@@ -92,7 +198,7 @@ def local_files():
                 continue
             m = kickyt.read_meta(meta.parent)
             for path in sorted(meta.parent.iterdir()):
-                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4")):
+                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4") or path.match("klip_*.mp4")):
                     continue
                 if not path.is_file() or path.resolve().parent != meta.parent:
                     continue
@@ -120,9 +226,10 @@ def reveal(data):
 
 
 def enqueue(data):
-    cfg = config()
-    if not kickyt.TOKEN.exists():
-        raise ValueError("Önce YouTube ile giriş yapın.")
+    cfg = active_config(config())
+    require_login()
+    if running("worker") and getattr(jobs["worker"], "profiles", [cfg])[0] != cfg:
+        raise ValueError("Ayarlar değişti. Sıraya eklemeden önce izlemeyi yeniden başlatın.")
     if cfg["mode"] != "vod":
         raise ValueError("Önce VOD yöntemini seçip kaydedin.")
     if data.get("channel") != cfg["channel"] or data.get("privacy") != cfg["privacy"]:
@@ -131,9 +238,19 @@ def enqueue(data):
 
 
 def action(name, data):
+    if name in ("auth", "secret") and (running("worker") or running("auth")):
+        raise ValueError("Hesap değişikliği için izlemeyi durdurun ve giriş işleminin bitmesini bekleyin.")
     if name in ("start", "latest") and not config()["channel"]:
         raise ValueError("Önce Kick kanalını kaydedin.")
-    if name == "save":
+    if name.startswith("p2/"):
+        return p2_ui.action(name[3:], data, config())
+    if name == "login":
+        if data["mode"] == "monitor":
+            require_login()
+            if not config()["channel"]:
+                raise ValueError("Otomatik izleme için kanalı kaydedin.")
+        desktop.set_login(data["mode"])
+    elif name == "save":
         save(data)
     elif name == "reveal":
         reveal(data)
@@ -159,12 +276,17 @@ def action(name, data):
         raw = base64.b64decode(data["data"])
         if not (raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n") or len(raw) > 2_000_000:
             raise ValueError("Kapak JPG/PNG ve en fazla 2 MB olmalı.")
-        (BASE / config()["thumbnail"]).write_bytes(raw)
+        cover_path(active_config(config())).write_bytes(raw)
     elif name == "secret":
         raw = base64.b64decode(data["data"])
-        if "installed" not in json.loads(raw):
+        payload = json.loads(raw)
+        installed = payload.get("installed") if isinstance(payload, dict) else None
+        if not isinstance(installed, dict) or not all(installed.get(key) for key in ("client_id", "client_secret", "auth_uri", "token_uri")):
             raise ValueError("Bu 'Desktop app' türünde bir client_secret dosyası değil.")
-        kickyt.SECRETS.write_bytes(raw)
+        with durable.worker_lock(BASE / config()["data_dir"]):
+            tmp = kickyt.SECRETS.with_suffix(".json.tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(kickyt.SECRETS)
     else:
         raise ValueError("Bilinmeyen işlem.")
 
@@ -192,12 +314,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/files":
             return self.send(200, local_files())
         if path == "/archive":
-            return self.send(200, archive.snapshot(config()))
+            return self.send(200, archive.snapshot(active_config(config())))
         if path == "/":
-            return self.send(200, (BASE / "panel.html").read_bytes(), "text/html; charset=utf-8")
+            return self.send(200, panel_bytes(), "text/html; charset=utf-8")
         if path == "/state":
             return self.send(200, state())
-        image = BASE / config()["thumbnail"]
+        image = cover_path(active_config(config()))
         if path == "/thumb" and image.is_file():
             return self.send(200, image.read_bytes(), "image/jpeg")
         self.send(404, {})
@@ -207,16 +329,39 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {})
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if size > 4_000_000:
+            if not 0 <= size <= 4_000_000:
                 raise ValueError("Dosya çok büyük.")
             data = json.loads(self.rfile.read(size) or b"{}")
-            with lock:
-                action(self.path.strip("/"), data)
-            self.send(200, {"ok": True})
+            name = self.path.strip("/")
+            if name == "p2/clip":
+                result = action(name, data)
+            else:
+                with lock:
+                    result = action(name, data)
+            self.send(200, result or {"ok": True})
         except Exception as e:
             self.send(400, {"error": str(e)})
 
-if __name__ == "__main__":
+def main():
+    global PORT, TRAY
+    if sys.argv[1:2] == ["--worker"]:
+        del sys.argv[1]
+        return kickyt.main()
+    if sys.argv[1:2] == ["--streamlink"]:
+        from streamlink_cli.main import main as streamlink
+        del sys.argv[1]
+        return streamlink()
+    if sys.argv[1:2] == ["--smoke-test"]:
+        import pystray, curl_cffi, googleapiclient.discovery, google_auth_oauthlib.flow
+        if b"p2mount" not in panel_bytes():
+            raise RuntimeError("Panel eksik.")
+        return
+
+    if not desktop.acquire_panel(BASE):
+        if "--background" not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, "KickYT açık. Sistem tepsisinden paneli açın.", "KickYT", 64)
+        return
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError as exc:
@@ -225,11 +370,42 @@ if __name__ == "__main__":
             raise
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         PORT = server.server_port
-    atexit.register(stop, "worker")
-    print(f"Panel: http://127.0.0.1:{PORT}  (kapatmak için Ctrl+C)")
-    if "--no-browser" not in sys.argv:
-        webbrowser.open(f"http://127.0.0.1:{PORT}")
+    url = f"http://127.0.0.1:{PORT}"
+    print(f"Panel: {url}  (kapatmak için Ctrl+C)")
+    background = "--background" in sys.argv
+    TRAY = os.name == "nt" and "--no-browser" not in sys.argv
+    if "--monitor" in sys.argv and not token_problem() and config()["channel"]:
+        start("worker", [])
+    if not background and "--no-browser" not in sys.argv:
+        webbrowser.open(url)
+
+    def toggle():
+        with lock:
+            action("stop" if running("worker") else "start", {})
+
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
     try:
-        server.serve_forever()
+        if TRAY:
+            try:
+                desktop.run_tray(url, lambda: running("worker"), toggle, threading.Event())
+                return
+            except Exception as exc:
+                TRAY = False
+                print(f"Sistem tepsisi başlatılamadı: {exc}")
+                webbrowser.open(url)
+        thread.join()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        with lock:
+            stop("worker")
+            stop("auth")
+
+
+if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+    sys.exit(main())

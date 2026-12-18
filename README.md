@@ -6,6 +6,12 @@ Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli
 
 **[Adım adım kurulum ve Google OAuth rehberi](KURULUM.md)** · Windows kurulumu, test kullanıcıları, masaüstü JSON dosyası, 7 günlük oturum, ilk gizli test ve hata çözümleri.
 
+## Yeni sürüme geçiş
+
+Eski aktarıcıyı kapatın ve kayıt klasörünü yedekleyin. Yeni sürümde **YouTube ile giriş yap** düğmesini bir kez daha kullanın. İşleme sonucunu görmek için ek okuma izni gerekir. [Windows paketi ve sistem tepsisi](WINDOWS.md) · [Kuyruk ve otomasyon](OTOMASYON.md)
+
+[Kapak kurtarma](KAPAK.md) · [Denetim sonuçları](DENETIM.md)
+
 ## Hızlı kurulum
 
 1. [Kaynak kodu indirin](https://github.com/whiteexcellent/kickyt/archive/refs/heads/main.zip) ve ZIP dosyasını ayrı bir klasöre çıkarın.
@@ -32,7 +38,7 @@ Kimlik bilgileri yerel klasörde saklanır. `client_secret.json`, `token.json`, 
 | Canlı kayıt | Bilgisayar açıkken yayını kaydeder. Kısa kesintilerde aynı kayda devam etmeyi dener. |
 | İndirilenler | Yerel dosyaları listeler ve Windows Gezgini’nde gösterir. |
 
-Panel, indirme yüzdesini kaydedilen video süresinden hesaplar. Dosya boyutları tahminidir. MP4 hazırlama ve YouTube yükleme ayrı aşamalardır. Yükleme bitmeden bilgisayarı kapatmayın. Kesilen yükleme, yeniden başlatıldığında kaldığı yerden devam eder. Oturumun süresi dolmuşsa baştan yüklenir.
+Panel, indirme yüzdesini kaydedilen video süresinden hesaplar. Dosya boyutları tahminidir. MP4 hazırlama ve YouTube yükleme ayrı aşamalardır. Yükleme bitmeden bilgisayarı kapatmayın. Kesilen yükleme, yeniden başlatıldığında kaldığı yerden devam eder. Oturumun sonucu belirsizse görev incelemeye alınır. Önce YouTube Studio’da aynı videonun varlığını kontrol edin.
 
 ## Ayarlar ve depolama
 
@@ -42,7 +48,7 @@ Panel ilk kayıtta `config.json` oluşturur. Elle yapılandırmak için [örnek 
 - Sabit kapak için 1280 × 720 JPEG önerilir. Panel en fazla 2 MB kabul eder.
 - Varsayılan kalite `best`, görünürlük `private`, bekleme süresi 10 dakika ve bölüm süresi 11 saattir.
 - Dönüştürme sırasında ham kayıt ve MP4 aynı anda diskte bulunur. Tahmini boyutun en az iki katı kadar boş alan ayırın.
-- **Varsayılan olarak yüklemeden sonra yerel MP4 silinir.** Kopya saklamak için başlamadan önce ilgili kutuyu işaretleyin veya bir yedek klasörü seçin.
+- **Varsayılan olarak YouTube işlemeyi başarıyla tamamlayınca ve varsa yedek doğrulanınca yerel MP4 silinir.** Kopya saklamak için başlamadan önce ilgili kutuyu işaretleyin veya bir yedek klasörü seçin.
 - Kick arşiv listesi resmî olmayan servislere bağlıdır. Yalnızca servisin döndürdüğü herkese açık, bitmiş kayıtlar listelenir.
 
 ## Komut satırı

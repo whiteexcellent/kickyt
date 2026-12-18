@@ -71,13 +71,14 @@ Google Cloud menüsünde **Google Auth Platform** bölümünü açın. Bazı ekr
 
 ### İzin kapsamı
 
-[Data Access](https://console.cloud.google.com/auth/scopes) sayfasında **Add or remove scopes** düğmesini açın. `youtube.upload` aratıp aşağıdaki kapsamı seçin ve kaydedin.
+[Data Access](https://console.cloud.google.com/auth/scopes) sayfasında **Add or remove scopes** düğmesini açın. aşağıdaki iki kapsamı seçin ve kaydedin.
 
 ```text
 https://www.googleapis.com/auth/youtube.upload
+https://www.googleapis.com/auth/youtube.readonly
 ```
 
-Bu kapsam videoyu ve özel kapağı yüklemek için kullanılır. Listede görünmüyorsa önce aynı projede YouTube Data API v3 hizmetinin etkin olduğuna bakın. [İzin ekranı rehberi](https://developers.google.com/workspace/guides/configure-oauth-consent) · [Kapak yükleme izinleri](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set)
+İlk kapsam video ve kapağı yükler. İkinci kapsam YouTube işleme sonucunu okumak için gerekir. Eski sürümden geçiyorsanız tekrar giriş yapın. Listede görünmüyorsa önce aynı projede YouTube Data API v3 hizmetinin etkin olduğuna bakın. [İzin ekranı rehberi](https://developers.google.com/workspace/guides/configure-oauth-consent) · [Kapak yükleme izinleri](https://developers.google.com/youtube/data/reference/rest/v3/thumbnails/set)
 
 ## 5. Masaüstü istemcisini oluşturup JSON dosyasını indirin
 
@@ -107,7 +108,7 @@ Hesap değiştirirken önce aktif işlemin bitmesini bekleyin. İzlemeyi durduru
 
 ## 7. İlk gizli test
 
-1. **Gizli** görünürlüğünü, bölüm numarasını ve başlık önizlemesini kontrol edin. İlk testte **Yüklenen videoları bilgisayarda sakla** kutusunu işaretleyip kaydedin. Varsayılan ayarda başarılı yüklemeden sonra yerel MP4 silinir.
+1. **Gizli** görünürlüğünü, bölüm numarasını ve başlık önizlemesini kontrol edin. İlk testte **Yüklenen videoları bilgisayarda sakla** kutusunu işaretleyip kaydedin. Varsayılan ayarda YouTube işleme onayından sonra yerel MP4 silinir.
 2. İsterseniz **Sabit kapak** bölümünden 1280 × 720 JPEG seçin. Paneldeki üst sınır 2 MB. Kapak hatası videonun tekrar yüklenmesini gerektirmez.
 3. **Yayın kayıtları** listesinden kısa bir bitmiş yayın seçin. **Sıraya ekle ve izlemeyi başlat** düğmesi otomatik izlemeyi de açar. Tek işlem istiyorsanız **Son yayını yükle** en son uygun yayını bir kez işler. Bu düğme seçtiğiniz eski kaydı yüklemez.
 4. Tahmini boyutun en az iki katı kadar boş disk alanı bırakın. İndirme yüzdesi video süresini gösterir. Ardından MP4 hazırlanır ve YouTube aktarımı başlar. Bu sırada bilgisayarı uykuya almayın, terminali kapatmayın ve işlemi durdurmayın.
