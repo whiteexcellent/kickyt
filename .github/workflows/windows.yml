@@ -39,6 +39,28 @@ jobs:
       - name: Run Windows regression tests
         shell: cmd
         run: .venv-build\Scripts\python.exe -m unittest discover -v
+      - name: Build and test the per-user installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = python -c "from version import VERSION; print(VERSION)"
+          & $iscc "/DReleaseVersion=$version" KickYT.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "KickYT-Setup-x64.exe"
+          $target = Join-Path $env:RUNNER_TEMP "InstalledKickYT"
+          $proc = Start-Process -FilePath "dist\$setup" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$target`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Installation failed" }
+          $exe = Join-Path $target "KickYT.exe"
+          $installed = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $installed -ne $version) { throw "Installed version mismatch" }
+          & $exe --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "Installed smoke test failed" }
+          $hash = (Get-FileHash "dist\$setup" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $setup" | Set-Content -Encoding ascii "dist\$setup.sha256"
       - name: Upload tested ZIP and SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -46,18 +68,23 @@ jobs:
           path: |
             dist/KickYT-windows-x64.zip
             dist/KickYT-windows-x64.zip.sha256
+            dist/KickYT-Setup-x64.exe
+            dist/KickYT-Setup-x64.exe.sha256
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.0.1'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: KickYT-windows-x64
@@ -66,6 +93,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           sha256sum --check KickYT-windows-x64.zip.sha256
-          gh release create "$GITHUB_REF_NAME" KickYT-windows-x64.zip KickYT-windows-x64.zip.sha256 \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          tr -d '\r' < KickYT-Setup-x64.exe.sha256 | sha256sum --check
+          tag="v$(python3 -c 'from version import VERSION; print(VERSION)')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+          else
+            test "$tag" = v1.0.1
+          fi
+          gh release create "$tag" KickYT-Setup-x64.exe KickYT-Setup-x64.exe.sha256 KickYT-windows-x64.zip KickYT-windows-x64.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KickYT $tag" --latest \
+            --notes "Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe gereklidir. Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
+      - name: Verify the published update with the production client
+        run: |
+          python3 - <<'PY'
+          import time, tempfile, pathlib, updater
+          for attempt in range(6):
+              try:
+                  release = updater._latest("1.0.0")
+                  assert release and release.version == updater.VERSION
+                  with tempfile.TemporaryDirectory() as tmp:
+                      updater._download(pathlib.Path(tmp)/updater.ASSET, release)
+                  print("Verified published update", release.version, release.digest)
+                  break
+              except Exception:
+                  if attempt == 5:
+                      raise
+                  time.sleep(10)
+          PY

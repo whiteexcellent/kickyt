@@ -134,8 +134,21 @@ class Updates(unittest.TestCase):
         self.assertEqual((self.base / "token.json").read_bytes(), b"preserve")
         self.assertEqual(next(self.base.glob(".kickyt-backup-*/KickYT.exe")).read_bytes(), b"old")
 
+    def test_automatic_by_default_and_persisted_opt_out(self):
+        with patch.object(u, "BASE", self.base), patch.object(u, "_supported", return_value=True), patch.object(u, "check") as check:
+            u.startup()
+            check.assert_called_once()
+            self.assertTrue(u.status()["automatic"])
+            u.set_auto(False)
+            u.startup()
+            check.assert_called_once()
+            self.assertFalse(u.status()["automatic"])
+            u.set_auto(True)
+            self.assertTrue(u.status()["automatic"])
+            self.assertEqual(check.call_count, 2)
+
     def test_stale_cleanup_requires_ownership_and_preserves_data(self):
-        with patch.object(u, "BASE", self.base), patch.object(u, "_supported", return_value=True):
+        with patch.object(u, "BASE", self.base), patch.object(u, "_supported", return_value=True), patch.object(u, "check"):
             u.startup()
             self.assertTrue(self.zip.exists())
             (self.staged / ".kickyt-owned").write_text(self.staged.name)

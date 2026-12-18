@@ -1,5 +1,7 @@
 # KickYT
 
+**[Windows x64 kurulum dosyası](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-Setup-x64.exe)** · [Taşınabilir ZIP](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-windows-x64.zip) · [Sürümler](https://github.com/whiteexcellent/kickyt/releases)
+
 Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli. Bitmiş yayınları arşivden seçebilir, yeni yayınları otomatik izleyebilir veya canlı yayını bilgisayarınıza kaydedebilirsiniz.
 
 **İlk denemeyi gizli görünürlükle yapın.** Yalnızca yayımlama hakkına sahip olduğunuz içerikleri aktarın. KickYT, Kick veya YouTube ile bağlantılı resmî bir uygulama değildir.
@@ -8,7 +10,7 @@ Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli
 
 ## Windows, doğrulama ve sohbet
 
-- [Windows paketi ve GitHub Actions](WINDOWS.md) ile derleme ve EXE kontrollerini izleyin. [Uygulama güncellemeleri](UPDATE.md) isteğe bağlıdır. Yayımlanmış kararlı sürümler kullanılır.
+- [Windows paketi ve GitHub Actions](WINDOWS.md) ile derleme ve EXE kontrollerini izleyin. [Uygulama güncellemeleri](UPDATE.md) EXE paketinde varsayılan olarak açıktır ve panelden kapatılabilir. Yayımlanmış kararlı sürümler kullanılır.
 - [Gizli YouTube denemesi](YOUTUBE-TEST.md) ile dört saniyelik videonun doğru kanalda işlendiğini kontrol edin. Test kendiliğinden başlamaz.
 - [Sohbet katmanı](SOHBET.md) saklanan MP4 ve yerel zaman damgalı JSON ile çalışır. Ayrı bir çıktı üretir.
 - [Sekiz saatlik kesinti testi](DAYANIKLILIK.md) ve [kaynak ölçümleri](PERFORMANCE.md) sentetik verilerle yapılmıştır.

@@ -36,3 +36,5 @@ KickYT.spec
 .kickyt-backup-*/
 .kickyt-new-*/
 *.chat.json
+
+.disable-automatic-updates

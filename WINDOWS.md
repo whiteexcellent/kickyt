@@ -1,5 +1,9 @@
 # Windows masaüstü
 
+## Kurulum dosyası
+
+[KickYT-Setup-x64.exe](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-Setup-x64.exe) dosyasını çalıştırın. Uygulama kullanıcı hesabınıza kurulur. Başlat menüsünden açabilirsiniz. FFmpeg ve FFprobe PATH üzerinde olmalıdır. Uygulamayı yeniden kurmadan önce sistem tepsisinden kapatın. Taşınabilir bir kurulum kullanıyorsanız yeni klasöre otomatik hesap ve kayıt aktarımı yapılmaz.
+
 ## Hazır paketi kullanma
 
 GitHub’daki **Actions → KickYT Windows** sayfasında başarılı bir ana dal çalışmasını açın. **Artifacts** bölümünden `KickYT-windows-x64` dosyasını alın. Dış arşivi açınca içeride `KickYT-windows-x64.zip` ve SHA-256 dosyası bulunur. Yayımlanmış kararlı sürüm varsa aynı iki dosyayı **Releases** bölümünden de alabilirsiniz.

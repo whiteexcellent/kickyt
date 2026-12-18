@@ -1,4 +1,4 @@
-"""Opt-in packaged Windows updates, applied only after the panel exits idle."""
+"""Default-on packaged Windows updates, applied only after the panel exits idle."""
 from dataclasses import dataclass
 import atexit
 import hashlib
@@ -152,7 +152,7 @@ def _supported():
 
 
 def _automatic():
-    return _supported() and (BASE / ".automatic-updates").is_file()
+    return _supported() and not (BASE / ".disable-automatic-updates").exists()
 
 
 def status():
@@ -236,12 +236,12 @@ def set_auto(enabled):
     global _cancelled, _message, _pending
     if not _supported() or type(enabled) is not bool:
         raise ValueError("Windows güncelleme tercihi geçersiz.")
-    flag = BASE / ".automatic-updates"
+    flag = BASE / ".disable-automatic-updates"
     if enabled:
-        flag.touch(exist_ok=True)
+        flag.unlink(missing_ok=True)
         check()
     else:
-        flag.unlink(missing_ok=True)
+        flag.touch(exist_ok=True)
         with _guard:
             _cancelled = True
             _message = "Otomatik güncelleme kapatıldı. Bekleyen kurulum iptal edildi."

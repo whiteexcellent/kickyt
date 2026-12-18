@@ -1,6 +1,6 @@
 # Windows uygulamasını güncelleme
 
-Bu özellik paketlenmiş Windows sürümünde çalışır. Kaynaktan çalıştırmada GitHub sorgusu yapılmaz. **Otomatik güncelleme** başlangıçta kapalıdır. Açıldığında GitHub her açılışta ve seçeneği etkinleştirdiğiniz anda denetlenir. Paneldeki elle denetleme düğmesi de yeni sürümü indirip kurulum için hazırlar. Otomatik güncellemeyi kapatmak bekleyen kurulumu iptal eder.
+Bu özellik paketlenmiş Windows sürümünde çalışır. Kaynaktan çalıştırmada GitHub sorgusu yapılmaz. **Otomatik güncelleme** 1.0.1 sürümünden itibaren varsayılan olarak açıktır. Panelden kapatırsanız bu tercih korunur. Açıldığında GitHub her açılışta ve seçeneği etkinleştirdiğiniz anda denetlenir. Paneldeki elle denetleme düğmesi de yeni sürümü indirip kurulum için hazırlar. Otomatik güncellemeyi kapatmak bekleyen kurulumu iptal eder.
 
 1. Uygulamayı yazılabilir bir klasörde tutun. İşlem bitene kadar geçici paket, çalışma kopyası ve yedek için boş disk alanı gerekir.
 2. İzleme, giriş ve dışa aktarma işlerini bitirin. Uygulama boşta iken sistem tepsisinden çıkın. Tarayıcıyı kapatmak yeterli değildir.
