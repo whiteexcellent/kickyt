@@ -46,7 +46,9 @@ class QueueTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.reveal({"key": "../token.json"})
             ui.reveal({"key": ui.local_files()[0]["key"]})
-            launch.assert_called_once_with(["explorer.exe", "/select,", str(video)])
+            # Windows TEMP may use an 8.3 alias while reveal() resolves the full path.
+            launch.assert_called_once_with(["explorer.exe", "/select,", str(video.resolve(strict=True))])
+            self.assertTrue(Path(launch.call_args.args[0][2]).samefile(video))
 
 
 if __name__ == "__main__":
