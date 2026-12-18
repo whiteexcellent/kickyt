@@ -1,13 +1,31 @@
 # Windows masaüstü
 
-## EXE paketi oluşturma
+## Hazır paketi kullanma
 
-1. Windows'ta Python 3.12 ve Python Launcher kurulu olmalı. FFmpeg ve FFprobe komutları PATH üzerinden erişilebilir olmalı. Google girişi için tarayıcı gerekir.
-2. Kaynak klasöründe `build-windows.bat` çalıştırın. İlk derleme paketleri internetten indirir. Betik ayrı bir sanal ortamda çalışır. Mevcut `dist\KickYT` klasörünün üzerine yazmaz.
-3. Başarıyla tamamlanınca **dist\KickYT klasörünün tamamını** kullanıcı hesabınızın yazabildiği kalıcı bir konuma taşıyın. İçindeki `KickYT.exe` ve `_internal` birlikte çalışır. Hedef bilgisayarda Python gerekmez. FFmpeg ve FFprobe ayrıca kurulmalıdır.
-4. `KickYT.exe` dosyasını açın. Panel sadece yerel bilgisayardan erişilebilir. Veriler ve Google yetkilendirme dosyaları EXE'nin yanına kaydedilir. Kullanılmış bir kurulum klasörünü paylaşmayın.
+GitHub’daki **Actions → KickYT Windows** sayfasında başarılı bir ana dal çalışmasını açın. **Artifacts** bölümünden `KickYT-windows-x64` dosyasını alın. Dış arşivi açınca içeride `KickYT-windows-x64.zip` ve SHA-256 dosyası bulunur. Yayımlanmış kararlı sürüm varsa aynı iki dosyayı **Releases** bölümünden de alabilirsiniz.
 
-Derleme betiği panel kaynaklarını ve paket içindeki Streamlink sürüm komutunu denetler. Windows üzerinde ilk kullanımda görev çubuğundan paneli yeniden açmayı, izlemeyi durdurmayı ve uygulamadan çıkmayı da kontrol edin.
+PowerShell’de iki dosyanın bulunduğu klasörde aşağıdaki kontrolü çalıştırabilirsiniz.
+
+```powershell
+$zip = 'KickYT-windows-x64.zip'
+$expected = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Paket özeti uyuşmuyor.' }
+```
+
+İç arşivdeki **KickYT klasörünün tamamını** yazabildiğiniz boş ve kalıcı bir konuma çıkarın. `KickYT.exe` ve `_internal` birlikte çalışır. Bilgisayarınızda Python gerekmez. FFmpeg ile FFprobe PATH üzerinde olmalı. Sohbet yazdırmak için libass ve libx264 destekli FFmpeg kullanın. Google girişi bir tarayıcı açar.
+
+`KickYT.exe` dosyasını açın. Panel yerel bilgisayardan erişilebilir. Ayarlar, kayıtlar ve yetkilendirme dosyaları uygulama klasörüne kaydedilir. Kullanılmış bir uygulama klasörünü paylaşmayın.
+
+## Kaynaktan derleme
+
+1. Windows x64 ortamına Python 3.12 x64 ve Python Launcher kurun. FFmpeg ve FFprobe komutlarını kontrol edin.
+2. Kaynak klasöründe `build-windows.bat` çalıştırın. Derleme betiği bağımlılıkları ayrı bir sanal ortama kurar. Mevcut `dist\KickYT` klasörü, ZIP veya özet dosyası varsa işlem durur. Önce eski çıktıları güvenli bir yere taşıyın.
+3. Başarılı derleme sonunda `dist\KickYT-windows-x64.zip` ve `.sha256` dosyasını bulabilirsiniz. Betik arşivi güncelleme modülüyle geçici klasöre çıkarır. Sürümü, gerçek EXE içinde paneli, HTTP yanıtlarını, YouTube API tanımını, Streamlink sürümünü ve ayarsız aktarımın durduğunu doğrular. Bu kontroller bir Google hesabı veya canlı yayın kullanmaz.
+4. Windows üzerinde ilk kullanımda sistem tepsisinden paneli açmayı, izlemeyi durdurmayı ve uygulamadan çıkmayı ayrıca sınayın. Başlangıç kaydı otomatik testlerde taklit edilir.
+
+## GitHub Actions
+
+`main` dalına her gönderim, `v` ile başlayan etiketler ve elle başlatılan çalışmalar Windows üzerinde derlemeyi ve birim testlerini çalıştırır. Başarılı paketin saklama süresi 14 gündür. Kararlı sürüm için `version.py` içindeki VERSION değeriyle eşleşen yeni bir `vX.Y.Z` etiketi GitHub’a gönderilmelidir. Etiket denetimi, derleme ve testler geçince ayrı yayınlama işi SHA-256 değerini kontrol eder ve GitHub Release oluşturur. Ana dala yapılan gönderim kendi başına kullanıcılara güncelleme yayımlamaz. Kurum politikaları GitHub Actions kullanımına ve sürüm oluşturma yetkisine izin vermelidir.
 
 ## Arka planda çalışma
 

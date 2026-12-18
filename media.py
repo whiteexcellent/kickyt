@@ -66,6 +66,7 @@ def _playlist(url, quality, depth=0):
     if len(body) > PLAYLIST_LIMIT or body.count(b"\n") > 150_000:
         raise ValueError("HLS listesi çok uzun.")
     lines = [s.strip() for s in body.decode("utf-8-sig").splitlines() if s.strip()]
+    del body
     if not lines or lines[0] != "#EXTM3U":
         raise ValueError("Geçersiz HLS listesi.")
     variants = []
@@ -132,6 +133,7 @@ def _resume(log, stream, identity, count, published):
     elif json.loads(first) != identity:
         raise RuntimeError("HLS listesi değişti. Önceki indirme korundu.")
     n = 0
+    buffer = None
     while True:
         pos = log.tell()
         line = log.readline(256)
@@ -144,17 +146,19 @@ def _resume(log, stream, identity, count, published):
                 log.truncate()
             break
         length, digest = json.loads(line)
-        if n >= count or not 0 < length <= SEGMENT_LIMIT:
+        if n >= count or type(length) is not int or not 0 < length <= SEGMENT_LIMIT:
             raise RuntimeError("Geçersiz indirme kontrol noktası.")
         offset = stream.tell()
         remaining = length
         actual = hashlib.sha256()
+        if buffer is None:
+            buffer = memoryview(bytearray(1024**2))
         while remaining:
-            piece = stream.read(min(remaining, 1024**2))
-            if not piece:
+            size = stream.readinto(buffer[:remaining])
+            if not size:
                 break
-            actual.update(piece)
-            remaining -= len(piece)
+            actual.update(buffer[:size])
+            remaining -= size
         if remaining or actual.hexdigest() != digest:
             if published:
                 raise RuntimeError("Ham kaydın doğrulama özeti uyuşmuyor.")
@@ -197,12 +201,21 @@ def _space(d, required):
         raise RuntimeError("Disk alanı yetersiz. Kayıt korundu.")
 
 
-def _segment_space(d, size, cfg):
-    import automation
-    automation.require_space(d, size, cfg)
+def _layout_hash(segments):
+    """Match the original JSON bytes so pre-update checkpoints still resume."""
+    digest = hashlib.sha256(b"[")
+    for start in range(0, len(segments), 256):
+        if start:
+            digest.update(b", ")
+        batch = [(duration, urlsplit(url).path)
+                 for duration, url in segments[start:start + 256]]
+        digest.update(json.dumps(batch)[1:-1].encode("ascii"))
+    digest.update(b"]")
+    return digest.hexdigest()
 
 
 def download(d, cfg, meta, playlist):
+    import automation
     _safe(d, folder=True)
     for name in (".hls.jsonl", "indiriliyor.part", "ham_1.ts"):
         _safe(d / name)
@@ -211,23 +224,25 @@ def download(d, cfg, meta, playlist):
     if meta.get("duration"):
         _duration(total, float(meta["duration"]))
     # Rotating query signatures are not part of the segment identity.
-    layout = [(t, urlsplit(url).path) for t, url in segments]
     identity = [str(meta.get("channel_id")), str(meta["id"]), cfg["quality"], sequence,
-                hashlib.sha256(json.dumps(layout).encode()).hexdigest(), len(segments)]
+                _layout_hash(segments), len(segments)]
     part, raw = d / "indiriliyor.part", d / "ham_1.ts"
     target = raw if raw.exists() else part
     with (d / ".hls.jsonl").open("a+b") as log, target.open("r+b" if target.exists() else "x+b") as stream:
         log.seek(0)
         start = _resume(log, stream, identity, len(segments), target == raw)
-        for _, url in segments[start:]:
+        for index in range(start, len(segments)):
+            url = segments[index][1]
             block, _ = _get(url)
             # Every MPEG-TS packet has a sync byte. Reject incomplete segments and HTML responses.
             if not block or len(block) > SEGMENT_LIMIT or len(block) % 188 or block[::188].strip(b"\x47"):
                 raise RuntimeError("Bozuk veya desteklenmeyen MPEG-TS parçası.")
-            _segment_space(d, len(block), cfg)
+            row = json.dumps([len(block), hashlib.sha256(block).hexdigest()]).encode() + b"\n"
+            automation.require_space(d, len(block) + len(row), cfg)
             stream.write(block)
             _sync(stream)
-            _record(log, [len(block), hashlib.sha256(block).hexdigest()])
+            log.write(row)
+            _sync(log)
             del block
     seconds, audio = _probe(target)
     _duration(seconds, total)
@@ -341,8 +356,10 @@ def merge(d, part_hours):
     hashes = {}
     for p in videos:
         # Decode both streams to detect damaged frames without producing another media file.
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "2",
-                        "-i", str(p), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"], check=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "1",
+                        "-threads:v", "2", "-threads:a", "1", "-i", str(p),
+                        "-map", "0:v:0", "-map", "0:a:0?", "-threads", "1",
+                        "-f", "null", "-"], check=True)
         with p.open("r+b") as f:
             _sync(f)
         hashes[p.name] = _digest(p)

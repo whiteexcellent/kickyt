@@ -31,3 +31,8 @@ KickYT.spec
 
 *.json.tmp
 *.counter.tmp
+.automatic-updates
+.kickyt-update-*/
+.kickyt-backup-*/
+.kickyt-new-*/
+*.chat.json

@@ -7,6 +7,8 @@ import archive
 import automation
 import desktop
 import p2_ui
+import overlay
+import updater
 import extras
 import durable
 
@@ -48,6 +50,8 @@ def token_problem():
 
 
 def require_login():
+    if running("youtube_test"):
+        raise ValueError("Gizli deneme sürüyor. Tamamlanmasını bekleyin.")
     if running("auth"):
         raise ValueError("YouTube giriş işleminin tamamlanmasını bekleyin.")
     issue = token_problem()
@@ -56,8 +60,10 @@ def require_login():
 
 
 def start(name, args):
-    if name == "worker":
+    if name in ("youtube_test", "worker"):
         require_login()
+    if name == "youtube_test" and running("worker"):
+        raise ValueError("Gizli deneme için izlemeyi durdurun.")
     elif name == "auth" and running("worker"):
         raise ValueError("YouTube hesabını değiştirmeden önce izlemeyi durdurun.")
     if running(name):
@@ -68,8 +74,11 @@ def start(name, args):
     # The subprocess takes its own lock before doing any work.
     with durable.worker_lock(BASE / cfg["data_dir"]):
         pass
+    command = desktop.launch_command(worker=True)
+    if name == "youtube_test":
+        command = [sys.executable, "--youtube-check"] if getattr(sys, "frozen", False) else [sys.executable, str(BASE / "youtube_check.py")]
     with open(BASE / f"{name}.out", "w", encoding="utf-8") as out:
-        jobs[name] = subprocess.Popen(desktop.launch_command(worker=True) + args,
+        jobs[name] = subprocess.Popen(command + args,
                                       stdout=out, stderr=out, start_new_session=True,
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
@@ -108,6 +117,7 @@ def cover_path(cfg):
 def panel_bytes():
     template = (desktop.ASSETS / "panel.html").read_text(encoding="utf-8")
     extra = (desktop.ASSETS / "p2.html").read_text(encoding="utf-8")
+    template = template.replace("<!-- OVERLAY -->", (desktop.ASSETS / "overlay.html").read_text(encoding="utf-8"))
     return template.replace("<!-- P2 -->", extra).encode()
 
 
@@ -125,19 +135,15 @@ def state():
     videos = []
     root = BASE / cfg["data_dir"]
     covers = automation.thumbnail_errors(root) if root.exists() else {}
-    if root.exists():
-        for d in sorted(root.iterdir(), reverse=True):
-            if (d / "meta.json").exists():
-                m = kickyt.read_meta(d)
-                if m["state"] != "skipped":
-                    videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
-                                   **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")}})
-                    videos[-1]["thumbnail_error"] = ", ".join(
-                        covers[vid] for vid in m.get("uploaded", {}).values() if vid in covers)
+    for d, m in durable.snapshot(root, reverse=True, skip_history=True):
+        videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
+                       **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")}})
+        videos[-1]["thumbnail_error"] = ", ".join(
+            covers[vid] for vid in m.get("uploaded", {}).values() if vid in covers)
     image = cover_path(active)
     issue = token_problem()
     profiles = getattr(jobs.get("worker"), "profiles", []) if running("worker") else []
-    return {"config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
+    return {"update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
             "free": shutil.disk_usage(root if root.exists() else BASE).free,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
             "running": running("worker"), "auth_running": running("auth"),
@@ -148,6 +154,8 @@ def state():
             "thumb": int(image.stat().st_mtime) if image.is_file() else 0,
             "single": running("worker") and jobs["worker"].args[-1] == "son", "videos": videos,
             "log": tail(BASE / "worker.out") or tail(BASE / "kickyt.log"),
+            "testing": running("youtube_test"),
+            "test_log": tail(BASE / "youtube_test.out", 3),
             "auth_log": tail(BASE / "auth.out", 8)}
 
 def save(data):
@@ -192,18 +200,16 @@ def save(data):
 def local_files():
     root = (BASE / config()["data_dir"]).resolve()
     files = []
-    for meta in sorted(root.glob("*/meta.json"), reverse=True):
+    for folder, m in durable.snapshot(root, reverse=True, skip_history=True):
         try:
-            if meta.resolve().parent.parent != root:
+            if folder.resolve().parent != root:
                 continue
-            m = kickyt.read_meta(meta.parent)
-            for path in sorted(meta.parent.iterdir()):
-                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4") or path.match("klip_*.mp4")):
+            for path in sorted(folder.iterdir()):
+                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4") or path.match("klip_*.mp4") or path.match("sohbet_*.mp4")):
                     continue
-                if not path.is_file() or path.resolve().parent != meta.parent:
+                if not path.is_file() or path.resolve().parent != folder:
                     continue
-                with path.open("rb") as f:
-                    size = f.seek(0, 2)
+                size = path.stat().st_size
                 files.append(dict(key=path.relative_to(root).as_posix(), name=path.name,
                                   title=m["title"], date=m["date"], size=size, state=m["state"]))
         except (OSError, KeyError, ValueError):
@@ -238,7 +244,25 @@ def enqueue(data):
 
 
 def action(name, data):
-    if name in ("auth", "secret") and (running("worker") or running("auth")):
+    if name == "overlay":
+        return overlay.action(data, config())
+    if name == "update-check":
+        updater.check()
+        return {"ok": True}
+    if name == "update-auto":
+        if type(data.get("enabled")) is not bool:
+            raise ValueError("Geçersiz güncelleme ayarı.")
+        updater.set_auto(data["enabled"])
+        return {"ok": True}
+    if name == "youtube-test":
+        if data.get("mode") == "verify":
+            start("youtube_test", ["--verify"])
+        elif data.get("mode") == "private" and data.get("confirm") is True:
+            start("youtube_test", ["--upload-private"])
+        else:
+            raise ValueError("Gizli deneme onayı eksik.")
+        return {"ok": True}
+    if name in ("auth", "secret") and (running("worker") or running("auth") or running("youtube_test")):
         raise ValueError("Hesap değişikliği için izlemeyi durdurun ve giriş işleminin bitmesini bekleyin.")
     if name in ("start", "latest") and not config()["channel"]:
         raise ValueError("Önce Kick kanalını kaydedin.")
@@ -333,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Dosya çok büyük.")
             data = json.loads(self.rfile.read(size) or b"{}")
             name = self.path.strip("/")
-            if name == "p2/clip":
+            if name in ("p2/clip", "overlay"):
                 result = action(name, data)
             else:
                 with lock:
@@ -344,6 +368,14 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global PORT, TRAY
+    if sys.argv[1:2] == ["--version"]:
+        print(updater.VERSION)
+        return
+    if sys.argv[1:2] == ["--apply-update"]:
+        return updater.apply_pending()
+    if sys.argv[1:2] == ["--youtube-check"]:
+        import youtube_check
+        return youtube_check.main(sys.argv[2:])
     if sys.argv[1:2] == ["--worker"]:
         del sys.argv[1]
         return kickyt.main()
@@ -353,6 +385,8 @@ def main():
         return streamlink()
     if sys.argv[1:2] == ["--smoke-test"]:
         import pystray, curl_cffi, googleapiclient.discovery, google_auth_oauthlib.flow
+        import windows_smoke
+        windows_smoke.probe_ui(sys.modules[__name__])
         if b"p2mount" not in panel_bytes():
             raise RuntimeError("Panel eksik.")
         return
@@ -362,6 +396,7 @@ def main():
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, "KickYT açık. Sistem tepsisinden paneli açın.", "KickYT", 64)
         return
+    updater.startup()
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError as exc:
@@ -399,10 +434,14 @@ def main():
         pass
     finally:
         server.shutdown()
+        overlay.cancel()
         server.server_close()
         with lock:
+            if not any(running(name) for name in jobs) and not extras._export_lock.locked():
+                updater.on_idle_exit()
             stop("worker")
             stop("auth")
+            stop("youtube_test")
 
 
 if __name__ == "__main__":

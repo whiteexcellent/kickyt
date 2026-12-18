@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import kickyt
+import durable
 import automation
 
 lock = threading.Lock()
@@ -72,8 +73,12 @@ def load(cfg, entry):
 
 
 def probe(path, duration):
-    with path.open("rb") as f:
-        size = f.seek(0, 2)
+    size = path.stat().st_size
+    return _probe(path, duration, size, path.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=64)
+def _probe(path, duration, size, mtime):
     result = {"bytes": size, "percent": None}
     if size and duration:
         try:
@@ -105,14 +110,15 @@ def snapshot(cfg):
         result = dict(channel=key[0], loading=entry["loading"], error=entry.get("error"),
                       rows=[r.copy() for r in entry["rows"]])
     local = {}
-    for file in (kickyt.BASE / cfg["data_dir"]).glob("vod_*/meta.json"):
+    for folder, m in durable.snapshot(kickyt.BASE / cfg["data_dir"], skip_history=True):
+        if not folder.name.startswith("vod_"):
+            continue
         try:
-            m = kickyt.read_meta(file.parent)
             if m.get("selected_channel", key[0]).lower() != key[0]:
                 continue
             item = dict(state=m["state"], title=m["title"], seconds=m.get("duration"), date=m["date"])
             if item["state"] == "download":
-                part = file.parent / "indiriliyor.part"
+                part = folder / "indiriliyor.part"
                 if part.exists():
                     item.update(probe(part, item["seconds"]))
             local[str(m["id"])] = item

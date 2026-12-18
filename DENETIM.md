@@ -1,4 +1,13 @@
-# KickYT denetimi • 18 Aralık 2026
+# KickYT denetimi • 19 Aralık 2026
+
+Linux üzerinde 130 yerel test geçti. Test adları TESTLER.txt içindedir. Paket testi sahte EXE kullanır. Gerçek Windows sonucu GitHub Actions çalışmasında kontrol edilmelidir.
+
+- Sekiz saatlik sentetik HLS testinde 240. parçadan sonra süreç sonlandırıldı. Kalan 240 parça okunarak bitirildi. Ayrıntılar DAYANIKLILIK.md dosyasındadır.
+- Yerel sohbet katmanı testinde 60 FPS, ses, yazı konumu ve görüntülenme zamanı kontrol edildi. Kaynak MP4 değişmedi.
+- Güncelleme testlerinde bozuk paketler reddedildi, eski sürüme dönüş ve kullanıcı verisinin korunması denetlendi. Gerçek kararlı sürüm üzerinden güncelleme açık kaldı.
+- YouTube denemesi sahte HTTP yanıtları kullandı. Gerçek hesap ve uzun yayın kabulü bekliyor.
+
+## Önceki denetim • 18 Aralık 2026
 
 **Sonuç** — Yerel testlerden geçen kaynak adayı. Gerçek hesapla gözetimsiz kullanım için kabul verilmedi.
 
@@ -13,7 +22,7 @@
 
 ## Yeniden doğrulama
 
-Kaynakların temiz kopyasında Python 3.12 ile `python -m unittest discover -v` çalıştırıldı. 87 test geçti. Derleme kontrolü, birleştirilmiş panel betiğinin Node.js sözdizimi ve Git boşluk kontrolü geçti. Testlerin adları TESTLER.txt içindedir. Hata senaryolarında beklenen günlükler test çıktısında görülebilir.
+Kaynakların temiz kopyasında Python 3.12 ile `python -m unittest discover -v` çalıştırıldı. 87 test geçti. Derleme kontrolü, birleştirilmiş panel betiğinin Node.js sözdizimi ve Git boşluk kontrolü geçti. Hata senaryolarında beklenen günlükler test çıktısında görülebilir.
 
 Gerçek FFmpeg ve FFprobe kullanıldı. Kısa sentetik 60 FPS medya kullanıldı. Kick, YouTube, OAuth ve Windows kayıt defteri etkileşimleri canlı olarak denenmedi. Panel HTTP üzerinden kontrol edildi. Tarayıcı bildirimleri simülasyonla sınandı. Windows EXE derlenmedi, sistem tepsisi ve oturum başlangıcı Windows üzerinde kabul bekliyor. Saatler süren gerçek yayın, kota yükü ve gerçek bağlantı kesintileri ayrıca denenmelidir. Ayrı ses listeleri, şifreli HLS ve yayın ortasında süreklilik değişiklikleri desteklenmiyor.
 

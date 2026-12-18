@@ -66,12 +66,22 @@ details{margin-top:12px}summary{cursor:pointer;color:var(--green)}#channel_setti
 <label for="thumb">JPG veya PNG, en fazla 2 MB (1280×720)</label><input type="file" id="thumb" accept="image/jpeg,image/png"></section>
 <section><h2>YouTube bağlantısı</h2><p id="yt" class="hint"></p>
 <label for="secret">client_secret.json</label><input type="file" id="secret" accept=".json">
-<button id="connect" style="margin-top:10px" onclick="post('auth')">YouTube ile giriş yap</button><pre id="authlog" hidden></pre></section></div>
+<button id="connect" style="margin-top:10px" onclick="post('auth')">YouTube ile giriş yap</button><pre id="authlog" hidden></pre>
+<details><summary>Gizli yüklemeyi doğrula</summary>
+<p class="hint">Bağlı kanala dört saniyelik tek bir gizli deneme gönderir. Video YouTube’da kalır. İzlemeyi önce durdurun.</p>
+<div class="actions"><button type="button" id="ytTest">Gizli deneme yükle</button><button type="button" id="ytVerify">Sonucu kontrol et</button></div>
+<p id="ytResult" class="hint" role="status"></p></details></section></div>
 
 <section class="wide"><div class="line"><h2>İndirilenler</h2><button id="folder">Kayıt klasörünü aç</button></div><p class="hint" id="diskHint"></p><ul id="files"></ul></section>
 <section class="wide"><h2>Yüklemeler</h2><ul id="videos"></ul></section>
 <section class="wide"><h2>Yayın kayıtları</h2><p class="hint" id="archiveSummary">Yayınlar alınıyor…</p><div class="actions"><strong id="selection"></strong><button id="clear" disabled>Seçimi temizle</button><button class="main" id="enqueue" disabled>YouTube sırasına ekle</button></div><p id="queueHint" class="hint"></p><ul id="vods"></ul></section>
 <div class="wide" id="p2mount"></div>
+<!-- OVERLAY -->
+<section class="wide" id="updates"><div class="line"><h2>Güncellemeler</h2><span class="pill" id="version"></span></div>
+<p id="updateMsg" role="status" class="hint"></p>
+<label><input type="checkbox" id="autoUpdate">Yeni sürümleri otomatik indir ve doğrula</label>
+<p class="hint">Hazır güncelleme, aktarım veya düzenleme yapılmıyorken uygulamadan çıktığınızda kurulur.</p>
+<button id="checkUpdate" type="button">Güncellemeyi denetle ve hazırla</button> <button type="button" id="cancelUpdate" hidden>Kurulumu iptal et ve otomatik güncellemeyi kapat</button></section>
 <section class="wide"><h2>İşlem günlüğü</h2><pre id="log"></pre></section>
 </main><div id="msg" role="status"></div>
 <script>
@@ -192,10 +202,36 @@ $("login").onchange=async()=>{
   try{await command("login",{mode});say("Başlangıç tercihi kaydedildi.")}
   catch(e){say(e.message)}finally{loginPending=false;refresh()}
 };
+$("ytTest").onclick=()=>{
+ if(confirm("Bağlı YouTube kanalına dört saniyelik gizli bir test videosu yüklensin mi? Kota kullanılır ve video otomatik silinmez."))
+   post("youtube-test",{mode:"private",confirm:true});
+};
+$("ytVerify").onclick=()=>post("youtube-test",{mode:"verify"});
+$("checkUpdate").onclick=()=>post("update-check");
+$("cancelUpdate").onclick=()=>post("update-auto",{enabled:false});
+$("autoUpdate").onchange=()=>post("update-auto",{enabled:$("autoUpdate").checked});
+let refreshing=false, refreshAgain=false;
 async function refresh(){
-  let s;try{s=await(await fetch("/state")).json()}catch{$("status").textContent="Bağlantı yok";return}
+ if(refreshing){refreshAgain=true;return}
+ refreshing=true;
+ try{await renderState()}finally{
+  refreshing=false;
+  if(refreshAgain){refreshAgain=false;void refresh()}
+ }
+}
+async function renderState(){
+  let s;try{s=await(await fetch("/state",{signal:AbortSignal.timeout(10000)})).json()}catch{$("status").textContent="Bağlantı yok";return}
   $("saveNotice").textContent=!s.running?"":"Kaydedilen ayarlar bir sonraki başlatmada uygulanır.";
-  ready=s.token&&!s.auth_running;
+  const u=s.update;
+  $("version").textContent=u.version;
+  $("updateMsg").textContent=u.message||(u.supported?"Kararlı GitHub sürümleri denetlenir.":"Otomatik güncelleme Windows EXE paketinde kullanılabilir.");
+  $("cancelUpdate").hidden=!u.ready&&!u.busy;
+  $("autoUpdate").checked=u.automatic;
+  $("checkUpdate").disabled=!u.supported||u.busy||u.ready;
+  $("autoUpdate").disabled=!u.supported||u.busy;
+  ready=s.token&&!s.auth_running&&!s.testing;
+  $("ytTest").disabled=$("ytVerify").disabled=!ready||s.running;
+  $("ytResult").textContent=s.testing?"Deneme sürüyor…":s.test_log;
   saved=s.active;single=s.single;files();
   window.onP2State?.(s);
   $("free").textContent=gb(s.free)+" boş alan";
@@ -217,7 +253,7 @@ async function refresh(){
   on=s.running;archive();$("status").textContent=on?"● Çalışıyor":"Durdu";$("status").className="pill"+(on?" on":"");$("toggle").textContent=on?"Durdur":"Başlat";
   if(!dirty){loadedNext=String(s.next);for(const f of fields)$(f).value=f==="next"?s.next:s.config[f];$("keep_files").checked=s.config.keep_files;preview()}
   if(!s.thumb){$("preview").style.backgroundImage="none";$("preview").textContent="Kapak yok"}else{$("preview").style.backgroundImage=`url(/thumb?${s.thumb})`;$("preview").textContent=""}
-  $("secret").disabled=$("connect").disabled=on||s.auth_running;
+  $("secret").disabled=$("connect").disabled=on||s.auth_running||s.testing;
   $("latest").disabled=on||!ready||dirty||!saved.channel;
   $("toggle").disabled=!on&&(!ready||dirty||!saved.channel);
   $("login").querySelector('[value="monitor"]').disabled=!ready||!saved.channel;
@@ -238,7 +274,14 @@ $("form").oninput=()=>{dirty=true;$("latest").disabled=true;if(!on)$("toggle").d
 $("form").onsubmit=e=>{e.preventDefault();const b={keep_files:$("keep_files").checked,next_was:loadedNext};for(const f of [...fields,"manual_vods","channel_settings","min_free_gb","max_storage_gb","archive_pages"])b[f]=$(f).value;post("save",b)};
 $("toggle").onclick=()=>{if(!on||confirm("Durdurmak devam eden aktarımı keser. Yeniden başlatınca kayıtlı ilerleme kontrol edilir. Durdurulsun mu?"))post(on?"stop":"start")};
 for(const id of ["thumb","secret"])$(id).onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>post(id,{data:r.result.split(",")[1]});r.readAsDataURL(f)};
-refresh();setInterval(refresh,3000);
+refresh();
+let nextPoll;
+function schedulePoll(){
+ clearTimeout(nextPoll);
+ nextPoll=setTimeout(async()=>{try{await refresh()}finally{schedulePoll()}},document.hidden?30000:on?3000:10000);
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)void refresh();schedulePoll()});
+schedulePoll();
 </script>
 <!-- P2 -->
 </html>

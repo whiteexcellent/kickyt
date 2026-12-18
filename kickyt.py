@@ -7,6 +7,7 @@
 import json, logging, shutil, subprocess, sys, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
+import durable
 
 if __name__ == "__main__":
     sys.modules["kickyt"] = sys.modules[__name__]
@@ -256,14 +257,13 @@ def select_vods(cfg, root, ids):
 
 def advance_queue(cfg, root):
     waiting = []
-    for file in sorted(root.glob("*/meta.json")):
-        meta = read_meta(file.parent)
+    for folder, meta in durable.snapshot(root, ("queued", "download", "ended", "merged")):
         if meta.get("selected_channel", cfg["channel"]) != cfg["channel"]:
             continue
         if meta["state"] in ("ended", "merged") or (meta["state"] == "download" and meta.get("fails", 0) < 3):
             return
         if meta["state"] == "queued" and meta.get("selected_channel") == cfg["channel"]:
-            waiting.append((file.parent, meta))
+            waiting.append((folder, meta))
     if waiting:
         d, meta = min(waiting, key=lambda pair: pair[1].get("end_ts", 0))
         if meta["selected_privacy"] != cfg["privacy"]:
@@ -298,10 +298,9 @@ def vod_cycle(profiles, root):
             continue
         try:
             advance_queue(cfg, root)
-            for file in sorted(root.glob("*/meta.json")):
-                meta = read_meta(file.parent)
+            for folder, meta in durable.snapshot(root, ("download",)):
                 if meta["state"] == "download" and meta.get("selected_channel") == cfg["channel"]:
-                    try_download(file.parent, cfg)
+                    try_download(folder, cfg)
         except Exception:
             log.exception("%s VOD kuyruğu hatası", cfg["channel"])
 
@@ -433,7 +432,7 @@ def _upload_media(yt, media, path, title, cfg, description, session, on_update):
             on_update({"uri": req.resumable_uri, "size": size} if req.resumable_uri else None, percent)
         if error:
             fails += 1
-            if fails > 100:  # en az 8 saatlik kesinti
+            if fails > cfg.get("_upload_retry_limit", 100):  # en az 8 saatlik kesinti
                 raise error
             log.warning("Bağlantı hatası, tekrar deneniyor (%s): %s", fails, error)
             time.sleep(min(2 ** min(fails, 9), 300))
@@ -454,10 +453,8 @@ def process(d, cfg, client=None):
 def upload_cycle(profiles, root):
     import extras, automation
     by_channel = {cfg["channel"]: cfg for cfg in profiles}
-    for file in sorted(root.glob("*/meta.json")):
-        d = file.parent
+    for d, meta in durable.snapshot(root, durable.ACTIVE):
         try:
-            meta = read_meta(d)
             cfg = by_channel.get(meta.get("selected_channel"))
             if not cfg or meta["state"] not in ("ended", "merged", "verifying", "backup", "cleanup"):
                 continue

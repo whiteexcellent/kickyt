@@ -1,0 +1,66 @@
+<section class="wide" id="ovPanel">
+  <h2>Kick sohbetini videoya ekle</h2>
+  <p class="hint">Saklanan MP4 ve yerel sohbet dışa aktarımı kullanılır. Yeni MP4 yalnızca bilgisayara kaydedilir. Uzun yayınları işlemek zaman alabilir.</p>
+  <form id="overlayForm">
+    <label for="ovVideo">Tamamlanan kayıt</label>
+    <select id="ovVideo" required></select>
+    <div class="row">
+      <div><label for="ovChat">Sohbet JSON dosyası</label><input type="file" id="ovChat" accept=".json,application/json" required></div>
+      <div><label for="ovSide">Konum</label><select id="ovSide"><option value="right">Sağ alt</option><option value="left">Sol alt</option></select></div>
+    </div>
+    <label><input type="checkbox" id="ovSidecar">Kayıt klasöründeki eş adlı .chat.json dosyasını kullan (en çok 32 MiB)</label>
+    <div class="row">
+      <div><label for="ovStart">Yayın başlangıcı (tarihli mesajlar için)</label><input id="ovStart" placeholder="2026-12-19T19:00:00+03:00"></div>
+      <div><label for="ovShift">Mesajları kaydır (sn)</label><input type="number" id="ovShift" min="-604800" max="604800" step="0.001" value="0" required></div>
+    </div>
+    <p class="hint">Saniye içeren örnek [{"offset_seconds":3,"username":"Ada","content":"Merhaba"}]. Büyük dosyalar için örneğin video_00.mp4 yanına video_00.chat.json koyun. Sonraki kısımlarda önceki kısımların toplam süresini negatif kaydırma olarak girin.</p>
+    <div class="actions"><button id="ovExport">Sohbetli MP4 oluştur</button><button type="button" id="ovReload">Listeyi yenile</button><button type="button" id="ovCancel" disabled>İptal et</button></div>
+    <p class="hint" id="ovStatus" role="status"></p>
+  </form>
+</section>
+<script>
+(()=>{
+  const el=id=>document.getElementById(id), info=el("ovStatus"), videos=el("ovVideo");
+  el("p2mount").after(el("ovPanel"));
+  async function refresh(){
+    try {
+      const res=await fetch("/files");
+      if(!res.ok)throw Error();
+      const old=videos.value;
+      const list=(await res.json()).filter(f=>f.state==="done"&&/^video_[0-9]+\.mp4$/.test(f.name))
+        .map(f=>new Option([f.title,f.date,f.name].join(" · "),f.key,false,f.key===old));
+      videos.replaceChildren(...(list.length?list:[new Option("Saklanan MP4 yok","")]));
+    }catch{info.textContent="Kayıtlara ulaşılamadı."}
+  }
+  async function send(data){
+    const body=JSON.stringify(data);
+    if(new Blob([body]).size>4000000)throw Error("Büyük sohbet dosyası için .chat.json seçeneğini kullanın.");
+    const r=await fetch("/overlay",{method:"POST",headers:{"X-Kickyt":"1"},body});
+    const result=await r.json();
+    if(!r.ok)throw Error(result.error||"Sohbet eklenemedi.");
+    return result;
+  }
+  el("ovSidecar").onchange=()=>el("ovChat").disabled=el("ovSidecar").checked;
+  el("ovReload").onclick=refresh;
+  el("ovCancel").onclick=()=>send({cancel:true}).catch(e=>info.textContent=e.message);
+  el("overlayForm").onsubmit=async event=>{
+    event.preventDefault();
+    el("ovExport").disabled=true;
+    try{
+      const data={key:videos.value,start:el("ovStart").value.trim(),shift:Number(el("ovShift").value),
+        side:el("ovSide").value,sidecar:el("ovSidecar").checked};
+      if(!data.sidecar){
+        const file=el("ovChat").files[0];
+        if(file.size>4000000)throw Error("Büyük sohbet dosyası için .chat.json seçeneğini kullanın.");
+        data.chat=await file.text();
+      }
+      info.textContent="Sohbet işleniyor. Paneli açık tutun.";
+      el("ovCancel").disabled=false;
+      const result=await send(data);
+      info.textContent=result.count+" mesaj işlendi · "+result.file;
+    }catch(e){info.textContent=e.message}
+    finally{el("ovExport").disabled=false;el("ovCancel").disabled=true}
+  };
+  refresh();
+})();
+</script>

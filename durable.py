@@ -71,6 +71,46 @@ def _mirror(d, payload):
             path.unlink(missing_ok=True)
 
 
+def snapshot(root, states=(), *, reverse=False, skip_history=False):
+    """Read one consistent set of jobs. Never hold a cursor while performing I/O."""
+    if not root.is_dir():
+        return []
+    database = root / DATABASE
+    if database.is_file():
+        query = "SELECT folder, payload FROM jobs"
+        if states:
+            query += " WHERE state IN (" + ",".join("?" for _ in states) + ")"
+        elif skip_history:
+            query += " WHERE state != 'skipped'"
+        query += " ORDER BY folder " + ("DESC" if reverse else "ASC")
+        with closing(sqlite3.connect(database.resolve().as_uri()+"?mode=ro", uri=True, timeout=5)) as db:
+            rows = db.execute(query, tuple(states)).fetchall()
+    else:
+        # Before the first worker migrates a legacy installation, allow read-only preview.
+        rows = []
+        for file in sorted(root.glob("*/meta.json"), reverse=reverse):
+            if file.is_symlink() or file.parent.is_symlink():
+                continue
+            try:
+                rows.append((file.parent.name, file.read_text(encoding="utf-8")))
+            except OSError:
+                continue
+    result = []
+    for name, payload in rows:
+        d = root / name
+        if not name or name in (".", "..") or d.parent != root or d.is_symlink():
+            continue
+        try:
+            meta = json.loads(payload)
+            state = meta["state"]
+        except (TypeError, ValueError, KeyError):
+            log.warning("Görev okunamadı: %s", name)
+            continue
+        if (not states or state in states) and not (skip_history and state == "skipped"):
+            result.append((d, meta))
+    return result
+
+
 def read_meta(d):
     with _db(d.parent) as con:
         row = con.execute("SELECT payload FROM jobs WHERE folder=?", (d.name,)).fetchone()

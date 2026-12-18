@@ -238,16 +238,23 @@ class DiskFull(RuntimeError):
 
 
 def _usage(root):
-    def fail(error):
-        raise error
-
+    # Never reuse a previous scan: another worker or user can consume the
+    # remaining quota between HLS segments. On Windows DirEntry.stat reuses
+    # file metadata from directory enumeration, avoiding one open per file.
     total = 0
-    for folder, _, files in os.walk(root, onerror=fail):
-        for file in files:
-            try:
-                total += (Path(folder) / file).lstat().st_size
-            except FileNotFoundError:
-                continue  # a worker completed or replaced the file
+    pending = [root]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if not (os.name == "nt" and os.path.isjunction(entry.path)):
+                            pending.append(entry.path)
+                    else:
+                        total += entry.stat(follow_symlinks=False).st_size
+                except FileNotFoundError:
+                    continue  # a worker completed or replaced the file
     return total
 
 

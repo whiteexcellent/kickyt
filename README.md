@@ -6,6 +6,13 @@ Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli
 
 **[Adım adım kurulum ve Google OAuth rehberi](KURULUM.md)** · Windows kurulumu, test kullanıcıları, masaüstü JSON dosyası, 7 günlük oturum, ilk gizli test ve hata çözümleri.
 
+## Windows, doğrulama ve sohbet
+
+- [Windows paketi ve GitHub Actions](WINDOWS.md) ile derleme ve EXE kontrollerini izleyin. [Uygulama güncellemeleri](UPDATE.md) isteğe bağlıdır. Yayımlanmış kararlı sürümler kullanılır.
+- [Gizli YouTube denemesi](YOUTUBE-TEST.md) ile dört saniyelik videonun doğru kanalda işlendiğini kontrol edin. Test kendiliğinden başlamaz.
+- [Sohbet katmanı](SOHBET.md) saklanan MP4 ve yerel zaman damgalı JSON ile çalışır. Ayrı bir çıktı üretir.
+- [Sekiz saatlik kesinti testi](DAYANIKLILIK.md) ve [kaynak ölçümleri](PERFORMANCE.md) sentetik verilerle yapılmıştır.
+
 ## Yeni sürüme geçiş
 
 Eski aktarıcıyı kapatın ve kayıt klasörünü yedekleyin. Yeni sürümde **YouTube ile giriş yap** düğmesini bir kez daha kullanın. İşleme sonucunu görmek için ek okuma izni gerekir. [Windows paketi ve sistem tepsisi](WINDOWS.md) · [Kuyruk ve otomasyon](OTOMASYON.md)

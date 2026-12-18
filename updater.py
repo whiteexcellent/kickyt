@@ -1,0 +1,390 @@
+"""Opt-in packaged Windows updates, applied only after the panel exits idle."""
+from dataclasses import dataclass
+import atexit
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+import zipfile
+
+from version import VERSION
+
+BASE = Path(sys.executable).resolve().parent
+API = "https://api.github.com/repos/whiteexcellent/kickyt/releases/latest"
+WEB = "https://github.com/whiteexcellent/kickyt/releases"
+ASSET = "KickYT-windows-x64.zip"
+MAX_ZIP = 512 * 1024**2
+MAX_TREE = 1536 * 1024**2
+_guard = threading.Lock()
+_busy = False
+_pending = None
+_message = ""
+_handed_off = False
+_cancelled = False
+
+
+@dataclass(frozen=True)
+class Release:
+    version: str
+    url: str
+    size: int
+    digest: str
+
+
+def _version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", value):
+        raise ValueError("Geçersiz sürüm.")
+    return tuple(map(int, value.split(".")))
+
+
+def _release(info, installed=None):
+    tag = info.get("tag_name")
+    if not isinstance(tag, str) or not tag.startswith("v"):
+        raise ValueError("Sürüm etiketi geçersiz.")
+    if (info.get("draft") is not False or info.get("prerelease") is not False
+            or info.get("html_url") != WEB + "/tag/" + tag):
+        raise ValueError("Kararlı sürüm doğrulanamadı.")
+    if _version(tag[1:]) <= _version(installed or VERSION):
+        return None
+    [item] = [a for a in info["assets"] if a.get("name") == ASSET]
+    url = f"{WEB}/download/{tag}/{ASSET}"
+    if (item.get("browser_download_url") != url or item.get("state") != "uploaded"
+            or type(item.get("size")) is not int or not 0 < item["size"] <= MAX_ZIP
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", item.get("digest") or "")):
+        raise ValueError("GitHub paket özeti doğrulanamadı.")
+    return Release(tag[1:], url, item["size"], item["digest"][7:])
+
+
+class _Redirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        addr = urlsplit(newurl)
+        if (req.full_url != getattr(self, "asset", None) or addr.scheme != "https"
+                or addr.netloc != "release-assets.githubusercontent.com"):
+            raise ValueError("Beklenmeyen GitHub yönlendirmesi.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url):
+    redirect = _Redirect()
+    if url != API:
+        redirect.asset = url
+    return build_opener(redirect).open(Request(url, headers={"User-Agent": f"KickYT/{VERSION}"}), timeout=30)
+
+
+def _latest(installed=None):
+    with _open(API) as response:
+        raw = response.read(1024**2 + 1)
+        if response.status != 200 or len(raw) > 1024**2:
+            raise ValueError("Sürüm bilgisi alınamadı.")
+    return _release(json.loads(raw), installed)
+
+
+def _verify(path, release):
+    if path.is_symlink() or path.stat().st_size != release.size:
+        raise ValueError("Paket boyutu uyuşmuyor.")
+    with path.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != release.digest:
+            raise ValueError("Paket özeti uyuşmuyor.")
+
+
+def _download(path, release):
+    if shutil.disk_usage(path.parent).free < release.size + 512 * 1024**2:
+        raise ValueError("Güncelleme için yeterli alan yok.")
+    total = 0
+    with _open(release.url) as source, path.open("xb") as out:
+        if source.status != 200:
+            raise ValueError("Paket indirilemedi.")
+        while chunk := source.read(512 * 1024):
+            total += len(chunk)
+            if total > release.size:
+                raise ValueError("Paket çok büyük.")
+            out.write(chunk)
+    _verify(path, release)
+
+
+def _extract(path, parent):
+    """Validate names before writing into an empty, private staging directory."""
+    with zipfile.ZipFile(path) as z:
+        entries = z.infolist()
+        total = sum(entry.file_size for entry in entries)
+        if (len(entries) > 30000 or total > MAX_TREE
+                or shutil.disk_usage(parent).free < total * 2 + 256 * 1024**2):
+            raise ValueError("Güncelleme boyutu veya disk alanı uygun değil.")
+        seen = set()
+        for entry in entries:
+            name = entry.filename
+            parts = name.rstrip("/").split("/")
+            mode = stat.S_IFMT(entry.external_attr >> 16)
+            if (entry.orig_filename != name or name.casefold() in seen
+                    or mode not in (0, stat.S_IFREG, stat.S_IFDIR)
+                    or not (name in ("KickYT/", "KickYT/KickYT.exe") or name.startswith("KickYT/_internal/"))
+                    or any(not part or part.endswith((" ", ".")) or re.search(r'[\\:*?"<>|\x00-\x1f]', part)
+                           or re.fullmatch(r"(?:CON|AUX|NUL|PRN|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I)
+                           for part in parts)):
+                raise ValueError("Güvensiz güncelleme yolu.")
+            seen.add(name.casefold())
+        root = parent / "KickYT"
+        root.mkdir()
+        for entry in entries:
+            dest = parent.joinpath(*entry.filename.split("/"))
+            if entry.is_dir():
+                dest.mkdir(exist_ok=True, parents=True)
+                continue
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            with z.open(entry) as src, dest.open("xb") as out:
+                shutil.copyfileobj(src, out, 512 * 1024)
+        if not (root / "KickYT.exe").is_file() or not (root / "_internal/panel.html").is_file():
+            raise ValueError("Paket içeriği eksik.")
+        return root
+
+
+def _supported():
+    return os.name == "nt" and getattr(sys, "frozen", False) and Path(sys.executable).name == "KickYT.exe"
+
+
+def _automatic():
+    return _supported() and (BASE / ".automatic-updates").is_file()
+
+
+def status():
+    with _guard:
+        return dict(supported=_supported(), version=VERSION, automatic=_automatic(),
+                    busy=_busy, ready=_pending is not None, message=_message)
+
+
+def _clear_stage(stage):
+    """Limit cleanup to this updater's own temporary program files."""
+    if (stage.parent != BASE or not re.fullmatch(r"\.kickyt-update-[a-z0-9_]{8}", stage.name)
+            or stage.is_symlink() or stage.is_junction()):
+        return
+    owner = stage / ".kickyt-owned"
+    try:
+        if owner.is_symlink() or owner.read_text(encoding="ascii") != stage.name:
+            return
+        if _root(BASE).is_relative_to(stage.resolve()):
+            return
+        (stage / ASSET).unlink(missing_ok=True)
+        child = stage / "KickYT"
+        if child.is_dir() and not child.is_symlink() and not child.is_junction():
+            # Windows keeps the helper executable locked until it exits.
+            (child / "KickYT.exe").unlink(missing_ok=True)
+            lib = child / "_internal"
+            if lib.is_dir() and not lib.is_symlink() and not lib.is_junction():
+                shutil.rmtree(lib)
+            child.rmdir()
+        owner.unlink()
+        stage.rmdir()
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
+
+
+def _discard(stage):
+    if not _handed_off:
+        _clear_stage(stage)
+
+
+def _check():
+    global _message, _busy, _pending
+    stage = None
+    try:
+        release = _latest()
+        if release is None:
+            text = "Kararlı sürüm güncel."
+        else:
+            stage = Path(tempfile.mkdtemp(prefix=".kickyt-update-", dir=BASE))
+            (stage / ".kickyt-owned").write_text(stage.name, encoding="ascii")
+            atexit.register(_discard, stage)
+            package = stage / ASSET
+            _download(package, release)
+            with _guard:
+                if not _cancelled:
+                    _pending = (package, release)
+            text = f"{release.version} doğrulandı. Boştayken uygulamadan çıkınca kurulur."
+    except Exception as exc:
+        if stage:
+            _clear_stage(stage)
+        text = f"Güncelleme doğrulanamadı ({type(exc).__name__}). Mevcut sürüm korunuyor."
+    finally:
+        with _guard:
+            _message = "Kurulum iptal edildi." if _cancelled else text
+            _busy = False
+
+
+def check():
+    global _message, _busy, _cancelled
+    if not _supported():
+        raise ValueError("Otomatik güncelleme Windows EXE paketi içindir.")
+    with _guard:
+        if _busy or _pending:
+            return
+        _cancelled = False
+        _busy = True
+        _message = "GitHub sürümü denetleniyor…"
+    threading.Thread(target=_check, daemon=True).start()
+
+
+def set_auto(enabled):
+    global _cancelled, _message, _pending
+    if not _supported() or type(enabled) is not bool:
+        raise ValueError("Windows güncelleme tercihi geçersiz.")
+    flag = BASE / ".automatic-updates"
+    if enabled:
+        flag.touch(exist_ok=True)
+        check()
+    else:
+        flag.unlink(missing_ok=True)
+        with _guard:
+            _cancelled = True
+            _message = "Otomatik güncelleme kapatıldı. Bekleyen kurulum iptal edildi."
+            pending, _pending = _pending, None
+        if pending:
+            _clear_stage(pending[0].parent)
+
+
+def startup():
+    if _supported():
+        for stage in BASE.glob(".kickyt-update-*"):
+            _clear_stage(stage)
+    if _automatic():
+        check()
+
+
+def _root(base):
+    import kickyt
+    config = base / "config.json"
+    cfg = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    root = (base / cfg.get("data_dir", kickyt.DEFAULTS["data_dir"])).resolve()
+    if root.is_relative_to((base / "_internal").resolve()) or root == (base / "KickYT.exe").resolve():
+        raise ValueError("Kayıt klasörü program kitaplıklarının içinde olamaz.")
+    return root
+
+
+def _env():
+    return {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+
+
+def _run(base, arg):
+    return subprocess.run([str(base / "KickYT.exe"), arg], cwd=base, env=_env(), check=True, timeout=90,
+                          capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.strip()
+
+
+def _smoke(base, version):
+    if _run(base, "--version") != version.encode("ascii"):
+        raise RuntimeError("Paket sürümü uyuşmuyor.")
+    _run(base, "--smoke-test")
+
+
+def on_idle_exit():
+    """Caller has checked UI, exports, auth and worker state. Never interrupt a transfer."""
+    import durable
+    global _handed_off
+    if not _supported() or not _pending:
+        return False
+    package, release = _pending
+    try:
+        with durable.worker_lock(_root(BASE)):
+            _verify(package, release)
+            candidate = _extract(package, package.parent)
+            _smoke(candidate, release.version)
+            subprocess.Popen([str(candidate / "KickYT.exe"), "--apply-update", str(os.getpid()), VERSION,
+                              release.digest], cwd=candidate, env=_env(),
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            _handed_off = True
+            return True
+    except Exception:
+        return False
+
+
+def _install(base, candidate, previous):
+    """Copy just bundled program files. Keep the previous executable and runtime together."""
+    if (_version(previous) >= _version(VERSION) or
+            _run(base, "--version") != previous.encode("ascii")):
+        raise ValueError("Kurulu sürüm değişti.")
+    old_lib = base / "_internal"
+    exe = base / "KickYT.exe"
+    if old_lib.is_symlink() or old_lib.is_junction() or exe.is_symlink() or not old_lib.is_dir() or not exe.is_file():
+        raise ValueError("Kurulum yolu geçersiz.")
+    backup = Path(tempfile.mkdtemp(prefix=".kickyt-backup-", dir=base))
+    shutil.copy2(exe, backup / exe.name)
+    with tempfile.TemporaryDirectory(prefix=".kickyt-new-", dir=base) as temp:
+        incoming = Path(temp)
+        shutil.copytree(candidate / "_internal", incoming / "_internal")
+        shutil.copy2(candidate / exe.name, incoming / exe.name)
+        old_lib.rename(backup / "_internal")
+        installed = swapped = False
+        try:
+            (incoming / "_internal").rename(old_lib)
+            installed = True
+            (incoming / exe.name).replace(exe)
+            swapped = True
+            _smoke(base, VERSION)
+        except BaseException:
+            if swapped:
+                shutil.copy2(backup / exe.name, exe)
+            if installed:
+                old_lib.rename(incoming / "_internal")
+            (backup / "_internal").rename(old_lib)
+            raise
+    return backup
+
+
+def _wait(pid):
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel.OpenProcess(0x00100000, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == 87
+    try:
+        return kernel.WaitForSingleObject(wintypes.HANDLE(handle), 60000) == 0
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def _restart(base):
+    subprocess.Popen([str(base / "KickYT.exe"), "--background"], cwd=base, env=_env(),
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def apply_pending():
+    """Only a staged packaged helper may install itself, under the original worker lock."""
+    import durable
+    if (not _supported() or len(sys.argv) != 5 or BASE.name != "KickYT"
+            or not re.fullmatch(r"\.kickyt-update-[a-z0-9_]{8}", BASE.parent.name)):
+        return 1
+    base = BASE.parent.parent
+    try:
+        if not _wait(int(sys.argv[2])):
+            return 1
+        with durable.worker_lock(_root(base)):
+            release = _latest(sys.argv[3])
+            if not release or release.version != VERSION or release.digest != sys.argv[4]:
+                return 1
+            if _version(sys.argv[3]) >= _version(VERSION):
+                return 1
+            package = BASE.parent / ASSET
+            _verify(package, release)
+            with tempfile.TemporaryDirectory(dir=BASE.parent) as tmp:
+                candidate = _extract(package, Path(tmp))
+                try:
+                    _install(base, candidate, sys.argv[3])
+                except Exception:
+                    # Launch only a verified restored installation.
+                    _smoke(base, sys.argv[3])
+                    _restart(base)
+                    return 1
+            package.unlink(missing_ok=True)
+        _restart(base)
+        return 0
+    except Exception:
+        return 1
