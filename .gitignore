@@ -38,3 +38,7 @@ KickYT.spec
 *.chat.json
 
 .disable-automatic-updates
+
+.downloads-paused
+.kickyt-update.pending
+.resume-monitor-after-update

@@ -1,5 +1,7 @@
 """Channel plans, daily local-time windows and non-destructive clip exports."""
 import json
+import logging
+import os
 import math
 from datetime import datetime
 from pathlib import Path
@@ -76,6 +78,43 @@ def _duration(path):
     return length
 
 
+_ENCODERS = {
+    "nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
+    "qsv": ["-c:v", "h264_qsv", "-global_quality", "20"],
+    "amf": ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "18", "-qp_p", "20"],
+    "cpu": ["-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "18"],
+}
+_hardware_failed = set()
+
+
+def encode_video(profile, target, run):
+    """GPU failures may retry inside a private staging folder. Never retry a cancellation or quota error."""
+    mode = profile.get("video_encoder", "auto")
+    if mode == "auto":
+        modes = ["nvenc", "qsv", "amf"] if os.name == "nt" else []
+        if os.name != "nt" and Path("/dev/nvidia0").exists():
+            modes.append("nvenc")
+        modes = [m for m in modes if m not in _hardware_failed] + ["cpu"]
+    elif mode in _ENCODERS:
+        modes = [mode, "cpu"] if mode != "cpu" else ["cpu"]
+    else:
+        raise ValueError("Geçersiz video kodlayıcısı.")
+    for choice in modes:
+        if target.exists() or target.is_symlink():
+            raise ValueError("Geçici çıktı zaten mevcut.")
+        try:
+            run(_ENCODERS[choice])
+            logging.getLogger("kickyt").info("Kullanılan video kodlayıcı: %s", choice)
+            return choice
+        except subprocess.CalledProcessError:
+            if choice == "cpu":
+                raise
+            logging.getLogger("kickyt").warning("%s kullanılamadı, sonraki kodlayıcı deneniyor.", choice)
+            if mode == "auto":
+                _hardware_failed.add(choice)
+            target.unlink(missing_ok=True)
+
+
 def _encode(command, folder, cfg):
     """Stop and reap FFmpeg before removing the staging directory on any failure."""
     from automation import require_space
@@ -119,12 +158,12 @@ def export_clip(source, start, end, mute=False, cfg=None):
         with tempfile.TemporaryDirectory(prefix=".clip-", dir=source.parent) as temp:
             video = Path(temp) / "output.mp4"
             audio = ["-an"] if mute else ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
-            _encode([
+            encode_video(cfg, video, lambda codec: _encode([
                 "ffmpeg", "-nostdin", "-v", "error", "-n", "-ss", f"{start:.6f}",
                 "-i", str(source), "-t", f"{end - start:.6f}", "-map", "0:v:0",
-                "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "18",
+                *codec,
                 *audio, "-movflags", "+faststart", str(video),
-            ], source.parent, cfg)
+            ], source.parent, cfg))
             if abs(_duration(video) - (end - start)) > 0.15:
                 raise RuntimeError("Klip süresi doğrulanamadı.")
             require_space(source.parent, 0, cfg)

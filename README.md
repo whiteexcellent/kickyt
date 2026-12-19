@@ -1,5 +1,7 @@
 # KickYT
 
+**1.1.0** Windows paketi FFmpeg ve FFprobe içerir. [Aktarım hızını ayarlama ve duraklatma](AKTARIM.md) · [Kuyruk ve onarım](GOREVLER.md) · [Sohbet ve donanım hızlandırma](SOHBET.md) · [Güncelleme ve kurtarma](UPDATE.md)
+
 **[Windows x64 kurulum dosyası](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-Setup-x64.exe)** · [Taşınabilir ZIP](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-windows-x64.zip) · [Sürümler](https://github.com/whiteexcellent/kickyt/releases)
 
 Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli. Bitmiş yayınları arşivden seçebilir, yeni yayınları otomatik izleyebilir veya canlı yayını bilgisayarınıza kaydedebilirsiniz.

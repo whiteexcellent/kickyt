@@ -8,7 +8,7 @@
       <div><label for="ovChat">Sohbet JSON dosyası</label><input type="file" id="ovChat" accept=".json,application/json" required></div>
       <div><label for="ovSide">Konum</label><select id="ovSide"><option value="right">Sağ alt</option><option value="left">Sol alt</option></select></div>
     </div>
-    <label><input type="checkbox" id="ovSidecar">Kayıt klasöründeki eş adlı .chat.json dosyasını kullan (en çok 32 MiB)</label>
+    <label><input type="checkbox" id="ovSidecar">Otomatik toplanan sohbeti kullan. Klasörde eş adlı .chat.json varsa önce onu oku (en çok 32 MiB)</label>
     <div class="row">
       <div><label for="ovStart">Yayın başlangıcı (tarihli mesajlar için)</label><input id="ovStart" placeholder="2026-12-19T19:00:00+03:00"></div>
       <div><label for="ovShift">Mesajları kaydır (sn)</label><input type="number" id="ovShift" min="-604800" max="604800" step="0.001" value="0" required></div>
@@ -27,7 +27,7 @@
       const res=await fetch("/files");
       if(!res.ok)throw Error();
       const old=videos.value;
-      const list=(await res.json()).filter(f=>f.state==="done"&&/^video_[0-9]+\.mp4$/.test(f.name))
+      const list=(await res.json()).filter(f=>f.state==="done"&&(f.editable??/^video_[0-9]+\.mp4$/.test(f.name)))
         .map(f=>new Option([f.title,f.date,f.name].join(" · "),f.key,false,f.key===old));
       videos.replaceChildren(...(list.length?list:[new Option("Saklanan MP4 yok","")]));
     }catch{info.textContent="Kayıtlara ulaşılamadı."}

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,11 @@ import threading
 import zipfile
 
 ASSET = "KickYT-windows-x64.zip"
-REQUIRED = {"KickYT.exe", "_internal/panel.html", "_internal/p2.html", "_internal/overlay.html"}
+REQUIRED = {"KickYT.exe", "_internal/panel.html", "_internal/p2.html", "_internal/overlay.html",
+            "_internal/task_tools.html", "_internal/KickYT-Recovery.exe",
+            "_internal/tools/ffmpeg.exe", "_internal/tools/ffprobe.exe",
+            "_internal/tools/FFmpeg-LICENSE.txt", "_internal/tools/FFmpeg-SOURCE.txt",
+            "_internal/tools/SHA256SUMS.txt"}
 
 
 def require_tag(tag, version):
@@ -25,9 +30,21 @@ def prerequisites():
     import sysconfig
     if sysconfig.get_platform() != "win-amd64" or sys.version_info[:2] != (3, 12):
         raise RuntimeError("Windows x64 ve Python 3.12 gerekli.")
-    for tool in ("ffmpeg", "ffprobe"):
+
+
+def _check_tools(folder):
+    expected = (folder / "SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
+    if len(expected) != 2:
+        raise ValueError("FFmpeg özet listesi eksik.")
+    for tool, entry in zip(("ffmpeg", "ffprobe"), expected):
+        path = folder / (tool + ".exe")
+        with path.open("rb") as stream:
+            if entry != hashlib.file_digest(stream, "sha256").hexdigest() + "  " + path.name:
+                raise ValueError("Paket içindeki medya aracı değişti.")
+        if Path(shutil.which(tool) or ".").resolve() != path.resolve():
+            raise RuntimeError("Paket dışındaki medya aracı seçildi.")
         subprocess.run([tool, "-version"], timeout=20, check=True, stdout=subprocess.DEVNULL)
-    for flag, key in (("-encoders", "libx264"), ("-filters", "subtitles")):
+    for flag, key in (("-encoders", "libx264"), ("-filters", "subtitles"), ("-filters", "ass")):
         result = subprocess.check_output(["ffmpeg", "-hide_banner", flag], timeout=20)
         if key.encode() not in result.split():
             raise RuntimeError("FFmpeg bileşeni eksik: " + key)
@@ -35,6 +52,8 @@ def prerequisites():
 
 def probe_ui(ui):
     """Exercise bundled discovery data and the actual HTTP handler in a clean install."""
+    if getattr(sys, "frozen", False):
+        _check_tools(Path(sys._MEIPASS) / "tools")
     from google.auth.credentials import AnonymousCredentials
     from googleapiclient.discovery import build
     api = build("youtube", "v3", credentials=AnonymousCredentials(), static_discovery=True)
@@ -106,14 +125,20 @@ def package(dist):
         if archive.stat().st_size > updater.MAX_ZIP:
             raise ValueError("Güncelleme boyutu aşıldı.")
         app = updater._extract(archive, temp) / "KickYT.exe"
-        version = subprocess.check_output([str(app), "--version"], cwd=temp, timeout=45)
+        env = os.environ.copy()
+        if os.name == "nt":
+            env["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
+        version = subprocess.check_output([str(app), "--version"], cwd=temp, timeout=45, env=env)
         if version.strip() != updater.VERSION.encode("ascii"):
             raise RuntimeError("EXE sürümü uyuşmuyor.")
+        for command in ("--self-test", "--recover"):
+            subprocess.run([str(app.parent / "_internal/KickYT-Recovery.exe"), command],
+                           cwd=temp, env=env, timeout=90, check=True)
         for args in (["--smoke-test"], ["--streamlink", "--version"]):
-            subprocess.run([str(app), *args], cwd=temp, timeout=90, check=True)
+            subprocess.run([str(app), *args], cwd=temp, env=env, timeout=90, check=True)
         # An empty install must never start an upload. Ensure worker dispatch
         # reaches the configuration check instead of spawning a second UI.
-        result = subprocess.run([str(app), "--worker"], cwd=temp, timeout=45, capture_output=True)
+        result = subprocess.run([str(app), "--worker"], cwd=temp, env=env, timeout=45, capture_output=True)
         if result.returncode == 0 or b"config.json" not in result.stdout + result.stderr:
             raise RuntimeError("Worker ayar kontrolü başarısız.")
         with archive.open("rb") as f:

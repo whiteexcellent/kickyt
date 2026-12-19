@@ -7,12 +7,32 @@ import re
 import shutil
 import stat
 import subprocess
+import time
 from urllib.parse import urljoin, urlsplit
+
+import transfer
 
 
 PLAYLIST_LIMIT = 8 * 1024**2
 SEGMENT_LIMIT = 64 * 1024**2
 CURL_WRITEFUNC_ERROR = 0xffffffff
+
+
+class _Paused(Exception):
+    """Internal cancellation of an uncommitted HTTP response."""
+
+
+def _fetch(url):
+    control = transfer.receiver.get()
+    while True:
+        if control is not None:
+            control.wait()
+        try:
+            with transfer.awake():
+                return _get(url)
+        except _Paused:
+            if control is None:
+                raise
 
 
 def _get(url):
@@ -21,29 +41,44 @@ def _get(url):
     if urlsplit(url).scheme != "https":
         raise ValueError("HLS için HTTPS gerekli.")
     body = bytearray()
-    overflow = False
+    overflow = interrupted = False
+    control = transfer.receiver.get()
 
     def accept(chunk):
-        nonlocal overflow
+        nonlocal overflow, interrupted
         # Only MPEG-TS segments can start with a sync byte. All other bodies
         # (including playlists, error pages and unknown formats) use the small cap.
         limit = SEGMENT_LIMIT if (body or chunk)[:1] == b"\x47" else PLAYLIST_LIMIT
         if overflow or len(body) + len(chunk) > limit:
             overflow = True
             return CURL_WRITEFUNC_ERROR
+        if control is not None:
+            if interrupted or control.pause_requested():
+                interrupted = True
+                return CURL_WRITEFUNC_ERROR
+            control.pacer.charge(len(chunk))
         body.extend(chunk)
         return len(chunk)
 
     try:
-        response = requests.get(url, impersonate="chrome", timeout=90, content_callback=accept)
+        options = dict(impersonate="chrome", content_callback=accept)
+        started = time.monotonic()
+        if control is not None:
+            response = control.fetch(requests, url, timeout=(15, control.timeout(SEGMENT_LIMIT)), **options)
+        else:
+            response = requests.get(url, timeout=90, **options)
     except Exception:
         # The request exception may contain a signed URL.
-        if not overflow:
+        if not overflow and not interrupted:
             raise RuntimeError("HLS bağlantısı kesildi.") from None
+    if interrupted:
+        raise _Paused()
     if overflow:
         raise RuntimeError("HLS yanıtı boyut sınırını aştı.")
     if response.status_code != 200 or urlsplit(response.url).scheme != "https":
         raise RuntimeError(f"HLS HTTP {response.status_code}")
+    if control is not None:
+        control.observe(len(body), time.monotonic() - started)
     return body, response.url
 
 
@@ -62,7 +97,7 @@ def _safe(path, folder=False):
 def _playlist(url, quality, depth=0):
     if depth > 2:
         raise ValueError("HLS yönlendirme sınırı aşıldı.")
-    body, base = _get(url)
+    body, base = _fetch(url)
     if len(body) > PLAYLIST_LIMIT or body.count(b"\n") > 150_000:
         raise ValueError("HLS listesi çok uzun.")
     lines = [s.strip() for s in body.decode("utf-8-sig").splitlines() if s.strip()]
@@ -215,6 +250,11 @@ def _layout_hash(segments):
 
 
 def download(d, cfg, meta, playlist):
+    with transfer.receiving(d.parent, cfg):
+        return _download(d, cfg, meta, playlist)
+
+
+def _download(d, cfg, meta, playlist):
     import automation
     _safe(d, folder=True)
     for name in (".hls.jsonl", "indiriliyor.part", "ham_1.ts"):
@@ -230,10 +270,11 @@ def download(d, cfg, meta, playlist):
     target = raw if raw.exists() else part
     with (d / ".hls.jsonl").open("a+b") as log, target.open("r+b" if target.exists() else "x+b") as stream:
         log.seek(0)
-        start = _resume(log, stream, identity, len(segments), target == raw)
+        with transfer.awake():
+            start = _resume(log, stream, identity, len(segments), target == raw)
         for index in range(start, len(segments)):
             url = segments[index][1]
-            block, _ = _get(url)
+            block, _ = _fetch(url)
             # Every MPEG-TS packet has a sync byte. Reject incomplete segments and HTML responses.
             if not block or len(block) > SEGMENT_LIMIT or len(block) % 188 or block[::188].strip(b"\x47"):
                 raise RuntimeError("Bozuk veya desteklenmeyen MPEG-TS parçası.")
@@ -313,6 +354,7 @@ def _publish(d, stage, receipt):
     return True
 
 
+@transfer.awake()
 def merge(d, part_hours):
     """Keep sources until the caller has independently confirmed remote processing."""
     receipt, stage = d / ".merge.json", d / ".remux"

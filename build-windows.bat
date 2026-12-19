@@ -24,11 +24,21 @@ if errorlevel 1 exit /b 1
 "%PY%" -m pip check
 if errorlevel 1 exit /b 1
 "%PY%" -m PyInstaller --clean --onedir --console --hide-console hide-early --name KickYT ^
+ --runtime-hook windows_media_hook.py --add-data "task_tools.html;." ^
  --add-data "panel.html;." --add-data "p2.html;." --add-data "overlay.html;." ^
  --collect-all streamlink --collect-all streamlink_cli --collect-all curl_cffi ^
  --collect-data googleapiclient --copy-metadata streamlink --hidden-import pystray._win32 ^
  --hidden-import PIL.JpegImagePlugin --hidden-import PIL.PngImagePlugin ui.py
 if errorlevel 1 exit /b 1
+if not exist build\helper mkdir build\helper
+"%PY%" -m PyInstaller --clean --onefile --console --specpath build\helper --name KickYT-Recovery ^
+ --exclude-module kickyt --exclude-module automation --exclude-module ui "%CD%\program_recovery.py"
+if errorlevel 1 exit /b 1
+move /y dist\KickYT-Recovery.exe dist\KickYT\_internal\KickYT-Recovery.exe
+if errorlevel 1 exit /b 1
+"%PY%" windows_media.py
+if errorlevel 1 exit /b 1
+if "%~1"=="--defer-package" exit /b 0
 "%PY%" windows_smoke.py package
 if errorlevel 1 exit /b 1
 echo Ready: dist\KickYT-windows-x64.zip

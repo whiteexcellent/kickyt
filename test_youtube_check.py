@@ -117,6 +117,29 @@ class PrivateCheckTests(unittest.TestCase):
         self.assertNotIn("sensitive-token", self.console.getvalue())
 
 
+    def test_evidence_reopen_and_revalidate_without_second_upload(self):
+        self.assertEqual(check.main(["--upload-private"]), 0)
+        self.assertEqual(check.main(["--verify"]), 0)
+        self.assertEqual(len(self.server.posts), 1)
+        self.server.video["status"]["privacyStatus"] = "public"
+        self.assertEqual(check.main(["--verify"]), 1)
+        self.connection.reset_mock()
+        kickyt.TOKEN.unlink()
+        self.assertEqual(check.main(["--evidence"]), 0)
+        self.connection.assert_not_called()
+        summary = json.loads(self.console.getvalue().splitlines()[-1])
+        self.assertEqual(summary["counts"]["upload_intent"], 1)
+        self.assertEqual(summary["counts"]["recheck"], 2)
+        self.assertEqual(summary["counts"]["verified_private"], 2)
+        self.assertNotEqual(summary["last_event"], "verified_private")
+        self.assertNotIn("channelA", json.dumps(summary))
+
+    def test_evidence_never_creates_database(self):
+        self.assertEqual(check.main(["--evidence"]), 1)
+        self.assertFalse((self.folder / "youtube-check.sqlite3").exists())
+        self.connection.assert_not_called()
+
+
 class SampleTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg gerekli")
     def test_actual_synthetic_fixture(self):

@@ -14,6 +14,7 @@ class Updates(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.enterContext(patch.object(u.recovery, "_registration"))
         self.base = Path(temp.name)
         self.staged = self.base / ".kickyt-update-abcdefgh"
         self.staged.mkdir()
@@ -21,6 +22,7 @@ class Updates(unittest.TestCase):
         with zipfile.ZipFile(self.zip, "w") as package:
             package.writestr("KickYT/KickYT.exe", b"new")
             package.writestr("KickYT/_internal/panel.html", b"new panel")
+            package.writestr("KickYT/_internal/KickYT-Recovery.exe", b"helper")
         self.old = "0.1.0"
         self.download = f"{u.WEB}/download/v{u.VERSION}/{u.ASSET}"
         self.asset = {"name": u.ASSET, "size": self.zip.stat().st_size, "state": "uploaded",
@@ -171,3 +173,99 @@ class Updates(unittest.TestCase):
             u._pending = self.zip, self.release
             u.set_auto(False)
             self.assertFalse(u.on_idle_exit())
+
+    def test_power_loss_and_second_interruption_restore_even_without_runtime(self):
+        import subprocess
+        import sys
+        candidate = u._extract(self.zip, self.staged)
+        script = """
+import os, sys, updater as u
+from pathlib import Path
+base, candidate = map(Path, sys.argv[1:3])
+phase = sys.argv[3]
+u._run = lambda *_: b"0.1.0"
+u._smoke = lambda *_: os._exit(72)
+u.recovery._registration = lambda *_: None
+rename = Path.rename
+def cut(src, dest):
+    result = rename(src, dest)
+    if phase == 'missing' and src == base / '_internal':
+        os._exit(72)
+    if phase == 'mixed' and dest == base / '_internal':
+        os._exit(72)
+    return result
+Path.rename = cut
+u._install(base, candidate, "0.1.0")
+"""
+        for phase in ("missing", "mixed", "swapped"):
+            with self.subTest(phase=phase):
+                process = subprocess.run([sys.executable, "-c", script, str(self.base), str(candidate), phase],
+                                         cwd=Path(u.__file__).parent, timeout=20)
+                self.assertEqual(process.returncode, 72)
+                pending = self.base / u.recovery.JOURNAL
+                record = u.recovery._read(pending)
+                backup = self.base / record["backup"]
+                if phase == "missing":
+                    self.assertFalse(self.panel.parent.exists())
+                if phase == "swapped":
+                    self.assertEqual(self.exe.read_bytes(), b"new")
+                    with patch.object(u.recovery, "finish", side_effect=OSError), self.assertRaises(OSError):
+                        u.recovery._recover(backup)
+                    self.assertTrue(pending.exists())
+                u.recovery._recover(backup)
+                u.recovery._recover(backup)
+                self.assertFalse(pending.exists())
+                self.assertEqual(self.exe.read_bytes(), b"old")
+                self.assertEqual(self.panel.read_bytes(), b"old panel")
+                self.assertEqual((self.base / "token.json").read_bytes(), b"preserve")
+                self.assertEqual((self.userdata / "recording.mp4").read_bytes(), b"preserve")
+
+    def test_recovery_refuses_bad_backup_or_busy_worker(self):
+        candidate = u._extract(self.zip, self.staged)
+        backup = Path(tempfile.mkdtemp(prefix=u.recovery.PREFIX, dir=self.base))
+        u.recovery.prepare(self.base, candidate, backup)
+        (self.base / "_internal").rename(backup / "_internal")
+        with durable.worker_lock(self.userdata), self.assertRaises(RuntimeError):
+            u.recovery._recover(backup)
+        (backup / "_internal" / "panel.html").write_text("changed")
+        with self.assertRaises(RuntimeError):
+            u.recovery._recover(backup)
+        self.assertTrue((self.base / u.recovery.JOURNAL).exists())
+
+    def test_manual_backup_pruning_retains_latest_and_changed_files(self):
+        candidate = u._extract(self.zip, self.staged)
+        with patch.object(u, "_run", return_value=self.old.encode()), patch.object(u, "_smoke"), \
+                patch.object(u, "_supported", return_value=True), patch.object(u, "BASE", self.base):
+            altered, extra, stale, latest = [u._install(self.base, candidate, self.old) for _ in range(4)]
+            (altered / "_internal" / "personal.dat").write_text("preserve")
+            (extra / "personal.mp4").write_text("preserve")
+            unowned = self.base / ".kickyt-backup-old00000"
+            unowned.mkdir()
+            self.assertEqual(u.status()["backups"], 4)
+            with durable.worker_lock(self.userdata), self.assertRaises(RuntimeError):
+                u.prune_backups()
+            with patch.object(u, "_pending", True), self.assertRaises(RuntimeError):
+                u.prune_backups()
+            self.assertEqual(u.prune_backups(), 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue((latest / "_internal/panel.html").is_file())
+            self.assertTrue((extra / "personal.mp4").exists())
+            self.assertTrue((altered / "_internal/personal.dat").exists())
+            self.assertTrue(unowned.exists())
+            self.assertEqual(u.prune_backups(), 0)
+
+    def test_resume_only_when_enabled_and_successful(self):
+        with patch.object(u, "BASE", self.base), patch.object(u, "_supported", return_value=True), \
+                patch.object(u.subprocess, "Popen") as launch:
+            u._restart(self.base)
+            self.assertNotIn("--monitor", launch.call_args.args[0])
+            u.set_resume(True)
+            self.assertTrue(u.status()["resume_monitor"])
+            u._restart(self.base)
+            self.assertIn("--monitor", launch.call_args.args[0])
+            u._restart(self.base, restored=True)
+            self.assertNotIn("--monitor", launch.call_args.args[0])
+            u.set_resume(False)
+            self.assertFalse(u.status()["resume_monitor"])
+            with self.assertRaises(ValueError):
+                u.set_resume("yes")

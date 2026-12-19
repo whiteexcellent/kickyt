@@ -25,5 +25,11 @@
   "archive_pages": 20,
   "channel_settings": {},
   "min_free_gb": 1,
-  "max_storage_gb": 0
+  "max_storage_gb": 0,
+  "download_mbps": 0,
+  "upload_mbps": 0,
+  "adaptive_network": true,
+  "original_names": true,
+  "capture_chat": false,
+  "video_encoder": "auto"
 }

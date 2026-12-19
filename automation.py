@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 log = logging.getLogger("kickyt")
 PROFILE_KEYS = frozenset({
+    "capture_chat", "video_encoder", "original_names", "download_mbps", "upload_mbps", "adaptive_network",
     "title", "description", "privacy", "thumbnail", "quality", "mode", "keep_files",
     "backup_dir", "schedule", "manual_vods", "archive_pages", "min_free_gb",
     "max_storage_gb", "grace_minutes", "part_hours", "tags", "category_id",
@@ -57,6 +58,13 @@ def _gb(cfg, name, default):
 
 
 def _validate(cfg):
+    import transfer
+    transfer.validate(cfg)
+    for key in ("capture_chat", "original_names", "adaptive_network"):
+        if key in cfg and type(cfg[key]) is not bool:
+            raise ValueError("Geçersiz seçenek: " + key)
+    if cfg.get("video_encoder","auto") not in ("auto","cpu","nvenc","qsv","amf"):
+        raise ValueError("Geçersiz video kodlayıcısı.")
     _gb(cfg, "min_free_gb", 1)
     _gb(cfg, "max_storage_gb", 0)
     pages = cfg.get("archive_pages", 20)

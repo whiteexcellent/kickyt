@@ -70,12 +70,37 @@ def _status(yt, account, video):
     return uploaded == "processed" and processed == "succeeded"
 
 
+def _event(db, event):
+    db.execute("INSERT INTO checks(kind,at) VALUES(?,?)", (event, int(time.time())))
+
+
+def _evidence(ledger):
+    """Local history only. Never print IDs, URLs, OAuth details or untrusted strings."""
+    if not ledger.is_file():
+        raise CheckError("Deneme kaydı bulunamadı.")
+    with closing(sqlite3.connect(ledger.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT video IS NOT NULL, confirmed_at FROM receipt WHERE singleton=1").fetchone()
+        if not row:
+            raise CheckError("Deneme kaydı bulunamadı.")
+        has_checks = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checks'").fetchone()
+        events = db.execute("SELECT kind,COUNT(*) FROM checks GROUP BY kind").fetchall() if has_checks else []
+        latest = db.execute("SELECT kind,at FROM checks ORDER BY rowid DESC LIMIT 1").fetchone() if has_checks else None
+    counts = dict(events)
+    kinds = ("upload_intent", "receipt", "recheck", "pending", "verified_private", "checking")
+    return dict(source="local_history_only", video_received=bool(row[0]),
+                last_verified_unix=row[1] if type(row[1]) is int else None,
+                last_event=latest[0] if latest and latest[0] in kinds else "unknown",
+                last_event_unix=latest[1] if latest and type(latest[1]) is int else None,
+                counts={k: counts.get(k, 0) for k in kinds})
+
+
 def _check(db, upload, attempts=13):
     account = _account()
     db.execute("PRAGMA synchronous=FULL")
     db.execute("""CREATE TABLE IF NOT EXISTS receipt(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT NOT NULL,
         video TEXT, confirmed_at INTEGER)""")
+    db.execute("CREATE TABLE IF NOT EXISTS checks(kind TEXT NOT NULL, at INTEGER NOT NULL)")
     row = db.execute("SELECT owner, video FROM receipt").fetchone()
     if row and row[0] != account:
         raise CheckError("İlk denemede kullanılan YouTube hesabıyla yeniden giriş yapın.")
@@ -83,6 +108,9 @@ def _check(db, upload, attempts=13):
         raise CheckError("Önceki yüklemenin sonucu belirsiz. Tekrar gönderilmedi. Studio'yu kontrol edin.")
     if not row and not upload:
         raise CheckError("Doğrulanacak yükleme bulunamadı.")
+    if row:
+        with db:
+            _event(db, "recheck")
     yt = kickyt.youtube_client()
     channels = yt.channels().list(part="id", mine=True).execute().get("items", [])
     if len(channels) != 1 or channels[0].get("id") != account:
@@ -93,6 +121,7 @@ def _check(db, upload, attempts=13):
             # Commit intent before the first insert. A crash without receipt never authorizes a replay.
             with db:
                 db.execute("INSERT INTO receipt(singleton,owner) VALUES(1,?)", (account,))
+                _event(db, "upload_intent")
             cfg = {"privacy": "private", "category_id": "22", "tags": [], "_durable_upload": True,
                    "_upload_retry_limit": 3}
             video = kickyt.upload_file(yt, sample, "KickYT gizli aktarım denemesi", cfg,
@@ -101,15 +130,21 @@ def _check(db, upload, attempts=13):
                 raise CheckError("YouTube kimliği alınamadı. Studio'yu kontrol edin.")
             with db:
                 db.execute("UPDATE receipt SET video=? WHERE singleton=1", (video,))
+                _event(db, "receipt")
     else:
         video = row[1]
     for i in range(attempts):
         if i:
             time.sleep(10)
+        with db:
+            _event(db, "checking")
         if _status(yt, account, video):
             with db:
                 db.execute("UPDATE receipt SET confirmed_at=? WHERE singleton=1", (int(time.time()),))
+                _event(db, "verified_private")
             return True
+        with db:
+            _event(db, "pending")
     return False
 
 
@@ -118,11 +153,15 @@ def main(argv=None):
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--upload-private", action="store_true", help="Bir adet gerçek, gizli deneme videosu yükle.")
     options.add_argument("--verify", action="store_true", help="Mevcut denemenin sonucunu YouTube'dan oku.")
+    options.add_argument("--evidence", action="store_true", help="Yerel deneme geçmişini çevrimdışı özetle.")
     args = parser.parse_args(argv)
     # This standalone CLI must not echo HTTP errors containing signed upload URLs.
     previous = logging.root.manager.disable
     try:
         logging.disable(logging.CRITICAL)
+        if args.evidence:
+            print(json.dumps(_evidence(kickyt.BASE / "youtube-check.sqlite3"), sort_keys=True))
+            return 0
         if not (args.upload_private or args.verify):
             _account()
             if not shutil.which("ffmpeg"):

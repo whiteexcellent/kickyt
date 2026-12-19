@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 import zipfile
 
+import program_recovery as recovery
 from version import VERSION
 
 BASE = Path(sys.executable).resolve().parent
@@ -155,10 +156,89 @@ def _automatic():
     return _supported() and not (BASE / ".disable-automatic-updates").exists()
 
 
+def set_resume(enabled):
+    """This preference is separate from login autostart and never enabled by default."""
+    if not _supported() or type(enabled) is not bool:
+        raise ValueError("İzlemeyi yeniden başlatma seçimi geçersiz.")
+    flag = BASE / ".resume-monitor-after-update"
+    if enabled:
+        if not os.path.lexists(flag):
+            flag.touch(exist_ok=False)
+        recovery._guard(flag)
+    else:
+        flag.unlink(missing_ok=True)
+
+
+def _resume(base):
+    flag = base / ".resume-monitor-after-update"
+    try:
+        recovery._guard(flag)
+        return True
+    except (OSError, RuntimeError):
+        return False
+
+
+def _backups():
+    found = []
+    if not _supported():
+        return found
+    for folder in BASE.glob(recovery.PREFIX + "*"):
+        try:
+            recovery._guard(folder, True)
+            record = recovery._read(folder / recovery.RECEIPT)
+            if folder.name == record["backup"]:
+                found.append((record["created"], folder, record))
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return sorted(found, reverse=True)
+
+
+def _intact(folder, record):
+    try:
+        recovery._guard(folder, True)
+        return ({p.name for p in folder.iterdir()} == {
+                    "_internal", "KickYT.exe", recovery.HELPER, recovery.RECEIPT}
+                and recovery._read(folder / recovery.RECEIPT) == record
+                and recovery.digest(folder / "KickYT.exe") == record["old"]
+                and recovery.digest(folder / recovery.HELPER) == record["helper"]
+                and recovery.tree(folder / "_internal") == record["old_lib"])
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def prune_backups():
+    """Manual only. Skip unrecognized, altered, linked, active or incomplete folders."""
+    import durable
+    global _message
+    if not _supported():
+        raise ValueError("Yedek temizliği Windows paketi içindir.")
+    with _guard, durable.worker_lock(_root(BASE)):
+        if _busy or _pending or os.path.lexists(BASE / recovery.JOURNAL):
+            raise RuntimeError("Güncelleme tamamlanmadan yedek silinemez.")
+        kept = False
+        removed = 0
+        root = _root(BASE)
+        for _, folder, record in _backups():
+            if root.is_relative_to(folder.resolve()) or not _intact(folder, record):
+                continue
+            if not kept:
+                kept = True
+                continue
+            # Never recursively remove unknown files at the backup root.
+            shutil.rmtree(folder / "_internal")
+            for name in ("KickYT.exe", recovery.HELPER, recovery.RECEIPT):
+                (folder / name).unlink()
+            folder.rmdir()
+            removed += 1
+        _message = f"{removed} eski program yedeği temizlendi. Son sağlam yedek korundu."
+        return removed
+
+
 def status():
     with _guard:
         return dict(supported=_supported(), version=VERSION, automatic=_automatic(),
-                    busy=_busy, ready=_pending is not None, message=_message)
+                    busy=_busy, ready=_pending is not None, message=_message,
+                    resume_monitor=_supported() and _resume(BASE), backups=len(_backups()))
 
 
 def _clear_stage(stage):
@@ -252,6 +332,8 @@ def set_auto(enabled):
 
 def startup():
     if _supported():
+        if os.path.lexists(BASE / recovery.JOURNAL):
+            raise RuntimeError("Yarım kalan güncelleme var. Windows oturumunu yeniden açın.")
         for stage in BASE.glob(".kickyt-update-*"):
             _clear_stage(stage)
     if _automatic():
@@ -313,26 +395,23 @@ def _install(base, candidate, previous):
     exe = base / "KickYT.exe"
     if old_lib.is_symlink() or old_lib.is_junction() or exe.is_symlink() or not old_lib.is_dir() or not exe.is_file():
         raise ValueError("Kurulum yolu geçersiz.")
-    backup = Path(tempfile.mkdtemp(prefix=".kickyt-backup-", dir=base))
-    shutil.copy2(exe, backup / exe.name)
+    if os.path.lexists(base / recovery.JOURNAL):
+        raise RuntimeError("Yarım kalan güncelleme kurtarılmalı.")
+    backup = Path(tempfile.mkdtemp(prefix=recovery.PREFIX, dir=base))
     with tempfile.TemporaryDirectory(prefix=".kickyt-new-", dir=base) as temp:
         incoming = Path(temp)
         shutil.copytree(candidate / "_internal", incoming / "_internal")
-        shutil.copy2(candidate / exe.name, incoming / exe.name)
-        old_lib.rename(backup / "_internal")
-        installed = swapped = False
+        recovery.copy_sync(candidate / exe.name, incoming / exe.name)
+        recovery.prepare(base, incoming, backup)
         try:
+            old_lib.rename(backup / "_internal")
             (incoming / "_internal").rename(old_lib)
-            installed = True
             (incoming / exe.name).replace(exe)
-            swapped = True
             _smoke(base, VERSION)
+            recovery.finish(backup, True)
         except BaseException:
-            if swapped:
-                shutil.copy2(backup / exe.name, exe)
-            if installed:
-                old_lib.rename(incoming / "_internal")
-            (backup / "_internal").rename(old_lib)
+            if (base / recovery.JOURNAL).exists():
+                recovery.restore(base, backup)
             raise
     return backup
 
@@ -351,8 +430,11 @@ def _wait(pid):
         kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
-def _restart(base):
-    subprocess.Popen([str(base / "KickYT.exe"), "--background"], cwd=base, env=_env(),
+def _restart(base, restored=False):
+    args = [str(base / "KickYT.exe"), "--background"]
+    if not restored and _resume(base):
+        args.append("--monitor")
+    subprocess.Popen(args, cwd=base, env=_env(),
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
@@ -381,7 +463,7 @@ def apply_pending():
                 except Exception:
                     # Launch only a verified restored installation.
                     _smoke(base, sys.argv[3])
-                    _restart(base)
+                    _restart(base, restored=True)
                     return 1
             package.unlink(missing_ok=True)
         _restart(base)

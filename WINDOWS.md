@@ -2,7 +2,7 @@
 
 ## Kurulum dosyası
 
-[KickYT-Setup-x64.exe](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-Setup-x64.exe) dosyasını çalıştırın. Uygulama kullanıcı hesabınıza kurulur. Başlat menüsünden açabilirsiniz. FFmpeg ve FFprobe PATH üzerinde olmalıdır. Uygulamayı yeniden kurmadan önce sistem tepsisinden kapatın. Taşınabilir bir kurulum kullanıyorsanız yeni klasöre otomatik hesap ve kayıt aktarımı yapılmaz.
+[KickYT-Setup-x64.exe](https://github.com/whiteexcellent/kickyt/releases/latest/download/KickYT-Setup-x64.exe) dosyasını çalıştırın. Uygulama kullanıcı hesabınıza kurulur. Başlat menüsünden açabilirsiniz. 1.1.0 sürümünden itibaren FFmpeg ve FFprobe paketle birlikte gelir. Uygulamayı yeniden kurmadan önce sistem tepsisinden kapatın. Taşınabilir bir kurulum kullanıyorsanız yeni klasöre otomatik hesap ve kayıt aktarımı yapılmaz.
 
 ## Hazır paketi kullanma
 
@@ -16,20 +16,30 @@ $expected = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Paket özeti uyuşmuyor.' }
 ```
 
-İç arşivdeki **KickYT klasörünün tamamını** yazabildiğiniz boş ve kalıcı bir konuma çıkarın. `KickYT.exe` ve `_internal` birlikte çalışır. Bilgisayarınızda Python gerekmez. FFmpeg ile FFprobe PATH üzerinde olmalı. Sohbet yazdırmak için libass ve libx264 destekli FFmpeg kullanın. Google girişi bir tarayıcı açar.
+İç arşivdeki **KickYT klasörünün tamamını** yazabildiğiniz boş ve kalıcı bir konuma çıkarın. `KickYT.exe` ve `_internal` birlikte çalışır. Bilgisayarınızda Python veya ayrı bir FFmpeg kurulumu gerekmez. Sohbet yazdırmak için libass ve libx264 içeren sürüm paketlenir. Google girişi bir tarayıcı açar.
 
 `KickYT.exe` dosyasını açın. Panel yerel bilgisayardan erişilebilir. Ayarlar, kayıtlar ve yetkilendirme dosyaları uygulama klasörüne kaydedilir. Kullanılmış bir uygulama klasörünü paylaşmayın.
 
 ## Kaynaktan derleme
 
-1. Windows x64 ortamına Python 3.12 x64 ve Python Launcher kurun. FFmpeg ve FFprobe komutlarını kontrol edin.
+1. Windows x64 ortamına Python 3.12 x64 ve Python Launcher kurun. Python ile doğrudan kaynak koddan çalıştırıyorsanız FFmpeg ve FFprobe PATH içinde olmalıdır. EXE derlemesinde bu araçlar otomatik indirilir.
 2. Kaynak klasöründe `build-windows.bat` çalıştırın. Derleme betiği bağımlılıkları ayrı bir sanal ortama kurar. Mevcut `dist\KickYT` klasörü, ZIP veya özet dosyası varsa işlem durur. Önce eski çıktıları güvenli bir yere taşıyın.
 3. Başarılı derleme sonunda `dist\KickYT-windows-x64.zip` ve `.sha256` dosyasını bulabilirsiniz. Betik arşivi güncelleme modülüyle geçici klasöre çıkarır. Sürümü, gerçek EXE içinde paneli, HTTP yanıtlarını, YouTube API tanımını, Streamlink sürümünü ve ayarsız aktarımın durduğunu doğrular. Bu kontroller bir Google hesabı veya canlı yayın kullanmaz.
 4. Windows üzerinde ilk kullanımda sistem tepsisinden paneli açmayı, izlemeyi durdurmayı ve uygulamadan çıkmayı ayrıca sınayın. Başlangıç kaydı otomatik testlerde taklit edilir.
 
 ## GitHub Actions
 
-`main` dalına her gönderim, `v` ile başlayan etiketler ve elle başlatılan çalışmalar Windows üzerinde derlemeyi ve birim testlerini çalıştırır. Başarılı paketin saklama süresi 14 gündür. Kararlı sürüm için `version.py` içindeki VERSION değeriyle eşleşen yeni bir `vX.Y.Z` etiketi GitHub’a gönderilmelidir. Etiket denetimi, derleme ve testler geçince ayrı yayınlama işi SHA-256 değerini kontrol eder ve GitHub Release oluşturur. Ana dala yapılan gönderim kendi başına kullanıcılara güncelleme yayımlamaz. Kurum politikaları GitHub Actions kullanımına ve sürüm oluşturma yetkisine izin vermelidir.
+`main` dalına her gönderim, `v` ile başlayan etiketler ve elle başlatılan çalışmalar Windows üzerinde derlemeyi ve birim testlerini çalıştırır. Başarılı paketin saklama süresi 14 gündür. Kararlı sürüm için `version.py` içindeki VERSION değeriyle eşleşen yeni bir `vX.Y.Z` etiketi GitHub’a gönderilmelidir. Etiket denetimi, derleme ve testler geçince ayrı yayınlama işi SHA-256 değerini kontrol eder ve GitHub Release oluşturur. Bu sürüme özel olarak tam mesajı `Release v1.1.0` olan ana dal gönderimi de 1.1.0 yayınını başlatır. Diğer ana dal güncellemeleri otomatik olarak yayımlanmaz. Kurum politikaları GitHub Actions kullanımına ve sürüm oluşturma yetkisine izin vermelidir.
+
+## Paket içindeki medya araçları
+
+[FFmpeg 8.1.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/8.1.1) arşivi derlemede indirilir. SHA-256 değeri [Microsoft WinGet kaydıyla](https://github.com/microsoft/winget-pkgs/blob/master/manifests/g/Gyan/FFmpeg/Essentials/8.1.1/Gyan.FFmpeg.Essentials.installer.yaml) karşılaştırılır. Aynı ZIP önceden indirildiyse `KICKYT_FFMPEG_ZIP` değişkenine dosyanın tam yolunu atayabilirsiniz. Bu durumda da doğrulama yapılır.
+
+`_internal/tools` içindeki FFmpeg ve FFprobe ayrı çalıştırılabilir programlardır. Bu klasörde lisans metni, [FFmpeg kaynak kodu](https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz) ve derleme bilgileri için bağlantılar ve dosya özetleri bulunur. Sistem PATH ayarları değiştirilmez. Araçların kayıp olması halinde uygulama klasörünün tamamını yeniden kurun.
+
+## Windows kod imzası
+
+GitHub Actions, `WINDOWS_PFX_BASE64` ve `WINDOWS_PFX_PASSWORD` adlı iki depo sırrı tanımlandığında uygulama, kurtarma yardımcısı ve kurulum dosyasını Windows SDK SignTool ile imzalar. İmzadan sonra zaman damgası ve sertifika doğrulanır. Tek eksik değer veya doğrulama hatası yayını durdurur. İki değer de yoksa imzasız paket oluşturulur ve yayın notunda belirtilir. SHA-256 kontrolü ayrıca yapılır. Sertifikayı, parolasını ve özel anahtarını kaynak koduna veya günlüklere eklemeyin.
 
 ## Arka planda çalışma
 

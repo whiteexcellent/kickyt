@@ -7,6 +7,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import windows_smoke as smoke
+import windows_media as media
 import updater
 
 
@@ -60,7 +61,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=fake), \
                 patch.object(subprocess, "check_output", return_value=updater.VERSION.encode()):
             smoke.package(self.dist)
-        self.assertEqual(calls, [["--smoke-test"], ["--streamlink", "--version"], ["--worker"]])
+        self.assertEqual(calls, [["--self-test"], ["--recover"], ["--smoke-test"], ["--streamlink", "--version"], ["--worker"]])
         package = self.dist / smoke.ASSET
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         self.assertEqual((self.dist / (smoke.ASSET + ".sha256")).read_bytes(),
@@ -79,3 +80,60 @@ class ReleaseTests(unittest.TestCase):
                 self.assertRaises(RuntimeError):
             smoke.package(self.dist)
         self.assertEqual(list(self.dist.iterdir()), [self.root])
+
+
+class MediaDistributionTests(unittest.TestCase):
+    def test_archive_pin_and_selective_extract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "tools.zip"
+            target = root / "tools"
+            with ZipFile(archive, "w") as z:
+                for tool in media.TOOLS:
+                    z.writestr(f"{media.PREFIX}/bin/{tool}", b"binary")
+                z.writestr(f"{media.PREFIX}/LICENSE", b"license")
+                z.writestr(f"{media.PREFIX}/README.txt", b"readme")
+                z.writestr(f"{media.PREFIX}/bin/ffplay.exe", b"unrelated")
+                z.writestr("../bad.exe", b"bad")
+            with self.assertRaises(ValueError):
+                media.install(archive, target)
+            self.assertFalse(target.exists())
+            with patch.object(media, "SHA256", media.digest(archive)):
+                media.install(archive, target)
+                with self.assertRaises(FileExistsError):
+                    media.install(archive, target)
+            self.assertTrue(media.REQUIRED.issubset({p.name for p in target.iterdir()}))
+            self.assertFalse((root / "bad.exe").exists())
+            self.assertFalse((target / "ffplay.exe").exists())
+            self.assertEqual((target / "FFmpeg-LICENSE.txt").read_bytes(), b"license")
+            (target / "ffmpeg.exe").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "değişti"):
+                smoke._check_tools(target)
+
+    def test_license_required_and_temporary_files_cleaned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "tools.zip"
+            with ZipFile(archive, "w") as z:
+                for tool in media.TOOLS:
+                    z.writestr(f"{media.PREFIX}/bin/{tool}", b"binary")
+            with patch.object(media, "SHA256", media.digest(archive)), self.assertRaises(ValueError):
+                media.install(archive, root / "tools")
+            self.assertEqual(list(root.iterdir()), [archive])
+
+    def test_runtime_path_without_global_dependency(self):
+        import runpy
+        import os
+        import sys
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, "_MEIPASS", tmp, create=True), \
+                patch.dict(os.environ, {"PATH": "original"}):
+            hook = Path(__file__).with_name("windows_media_hook.py")
+            with self.assertRaises(RuntimeError):
+                runpy.run_path(str(hook))
+            target = Path(tmp) / "tools"
+            target.mkdir()
+            for tool in media.TOOLS:
+                (target / tool).touch()
+            for _ in range(2):
+                runpy.run_path(str(hook))
+            self.assertEqual(os.environ["PATH"], str(target) + os.pathsep + "original")

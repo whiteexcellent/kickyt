@@ -49,7 +49,7 @@
       const response=await fetch("/files");
       if(!response.ok)throw Error();
       const keep=get("extraVideo").value;
-      const options=(await response.json()).filter(f=>f.state==="done"&&/^video_[0-9]+\.mp4$/.test(f.name))
+      const options=(await response.json()).filter(f=>f.state==="done"&&(f.editable??/^video_[0-9]+\.mp4$/.test(f.name)))
         .map(f=>new Option([f.title,f.date,f.name].join(" · "),f.key,false,f.key===keep));
       get("extraVideo").replaceChildren(...(options.length?options:[new Option("Saklanan MP4 yok","")]));
     }catch{get("clipStatus").textContent="Yerel dosyalara ulaşılamadı."}

@@ -34,15 +34,9 @@ def _settings(data, cfg):
 
 
 def _source(cfg, key):
-    if not isinstance(key, str) or not re.fullmatch(r"[\w-]+/video_[0-9]+\.mp4", key):
-        raise ValueError("Geçersiz video seçimi.")
-    root = (kickyt.BASE / cfg["data_dir"]).resolve()
-    path = root / key
-    if not path.is_file() or path.resolve() != path or path.is_symlink():
-        raise ValueError("Kayıt bulunamadı.")
-    meta = kickyt.read_meta(path.parent)
-    if meta["state"] != "done":
-        raise ValueError("Sadece tamamlanmış kayıtlar düzenlenebilir.")
+    import task_tools
+    root = (kickyt.BASE / cfg.get("data_dir", "kayitlar")).resolve()
+    path, meta = task_tools.source_path(root, key)
     from automation import channel_config
     # Older completed jobs may predate the selected_channel field. Only use
     # global limits in that case, never an unrelated primary channel's limits.

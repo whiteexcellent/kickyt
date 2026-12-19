@@ -9,6 +9,7 @@ Panelde **Gizli yüklemeyi doğrula** bölümünü açın. **Gizli deneme yükle
 | Oturum dosyası ile FFmpeg kurulumunu çevrimdışı denetle | `python youtube_check.py` |
 | Bir defa gerçek, gizli deneme videosu yükle | `python youtube_check.py --upload-private` |
 | Önceki denemenin güncel durumunu yükleme yapmadan sorgula | `python youtube_check.py --verify` |
+| Yerel sorgu geçmişini internet bağlantısı olmadan göster | `python youtube_check.py --evidence` |
 
 Gerçek yükleme YouTube kotası kullanır. Dört saniyelik test deseni ve ses tonu içeren 640 × 360, 60 FPS bir video oluşturulur. Video **KickYT gizli aktarım denemesi** adıyla, uygulamadaki görünürlük ayarından bağımsız olarak gizli yüklenir. Uzak video otomatik silinmez. Sonuçları kontrol ettikten sonra istenirse YouTube Studio'dan kaldırılabilir.
 
@@ -19,6 +20,12 @@ Başarı için girişteki kanal ile API'nin gösterdiği kanal, yüklenen videon
 - **1** doğrulamanın yapılamadığını veya bir hata yaşandığını gösterir. Bağlantı, oturum ve Studio'daki son durumu inceleyin.
 
 Aynı kurulumda yeniden çalıştırmak kayıtlı videoyu denetler. Gönderimden önce niyet, yanıt alındıktan sonra video kimliği uygulama yanındaki `youtube-check.sqlite3` dosyasına yazılır. Yanıt alınmadan süreç kesilirse otomatik tekrar engellenir. Bu durumda önce Studio'yu inceleyin. Kurulumu taşırken bu dosyayı da koruyun. Dosya kaybı veya başka bir kurulumdan çalıştırma durumunda çift yükleme koruması geçerli olmaz.
+
+## Yeniden başlatma sonrası kanıt
+
+Başarılı gizli denemeden sonra ayrı bir işlemde `--verify` komutunu çalıştırın. Doğrulama yeniden yapıldığında `--evidence` çıktısında `counts.upload_intent` bir olarak kalmalı, `counts.recheck` artmalı ve `last_event` değeri `verified_private` olmalıdır. Önceki sürümlerden kalan kayıtların olay geçmişi eksik olabilir.
+
+Özet yalnızca yerel işlem geçmişini okur. Video kimliğini, kanal kimliğini, bağlantı adreslerini veya oturum dosyasını yazdırmaz. Özetin çıkış kodu 0 ise geçmiş okunmuştur. Bunun anlamı doğrulamanın geçtiği değildir. `last_verified_unix` son başarılı kontrolün zamanıdır. `checking` veya `recheck` durumunda en son deneme henüz doğrulanmamıştır. Güncel görünürlük ve işleme durumunu doğrulamak için `--verify` sonucu esas alınır.
 
 ## Çevrimdışı sınama
 

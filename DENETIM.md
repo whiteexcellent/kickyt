@@ -1,6 +1,10 @@
+# KickYT 1.1.0 • 20 Aralık 2026
+
+175 yerel test geçti. Test adları TESTLER.txt içinde. Sekiz saatlik sentetik akış ile kısa 1080p60 testi ayrı çalıştırıldı. Gerçek bir uzun yayının veya özel YouTube aktarımının kanıtı bu testlere dahil değildir. Windows derleme ve imza durumu için sürümün Actions kaydına bakın.
+
 # KickYT denetimi • 19 Aralık 2026
 
-Linux üzerinde 130 yerel test geçti. Test adları TESTLER.txt içindedir. Paket testi sahte EXE kullanır. Gerçek Windows sonucu GitHub Actions çalışmasında kontrol edilmelidir.
+Linux üzerinde 130 yerel test geçti. Paket testi sahte EXE kullanır. Gerçek Windows sonucu GitHub Actions çalışmasında kontrol edilmelidir.
 
 - Sekiz saatlik sentetik HLS testinde 240. parçadan sonra süreç sonlandırıldı. Kalan 240 parça okunarak bitirildi. Ayrıntılar DAYANIKLILIK.md dosyasındadır.
 - Yerel sohbet katmanı testinde 60 FPS, ses, yazı konumu ve görüntülenme zamanı kontrol edildi. Kaynak MP4 değişmedi.

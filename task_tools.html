@@ -1,0 +1,87 @@
+<section class="wide">
+  <details id="recordsPanel">
+    <summary>Görev geçmişi ve onarım</summary>
+    <p class="hint">Süreler bekleme ve kesintileri de kapsar. Onarım için izlemeyi durdurun. Yeniden denemek, kaydı ve onaylanmış yüklemeleri korur. Devam etmek için izlemeyi başlatın.</p>
+    <p class="hint">Sonucu belirsiz yüklemeleri YouTube Studio’da kontrol edin. Bu kayıtlar otomatik olarak tekrar gönderilmez.</p>
+    <div class="actions">
+      <button type="button" id="recordsRefresh">Yenile</button>
+      <button type="button" id="recordsPrev" disabled>Önceki</button>
+      <button type="button" id="recordsNext" disabled>Sonraki</button>
+      <span id="recordsPage"></span>
+    </div>
+    <p class="hint" role="status" id="recordsInfo"></p>
+    <div id="recordsList"></div>
+  </details>
+</section>
+<script>
+(()=>{
+  const el=id=>document.getElementById(id);
+  const states={queued:"Kuyruk",download:"İndirme",recording:"Kayıt",ended:"MP4 hazırlama",
+    merged:"Yükleme",backup:"Yedek",verifying:"Doğrulama",cleanup:"Temizlik",needs_review:"İnceleme",
+    done:"Tamamlandı",empty:"Boş"};
+  const events={retry:"Yeniden deneme",receipt:"Yükleme kaydı",disk:"Alan bekleniyor",error:"Hata"};
+  const label=state=>states[state]||state;
+  const time=t=>new Date(t*1000).toLocaleString("tr-TR");
+  const format=n=>n.toLocaleString("tr-TR",{maximumFractionDigits:2});
+  const size=n=>format(n/1000000)+" MB";
+  function span(t){
+    return t==null?"—":t<60?format(t)+" sn":Math.floor(t/3600)+" sa "+Math.floor(t%3600/60)+" dk "+Math.floor(t%60)+" sn";
+  }
+  function node(tag,text,cls=""){
+    const x=document.createElement(tag); x.textContent=text; x.className=cls; return x;
+  }
+  const info=el("recordsInfo");
+  let page=0, busy=false;
+  async function send(route, data){
+    const res=await fetch("/"+route,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(data)});
+    const value=await res.json();
+    if(!res.ok)throw Error(value.error||"İşlem başarısız.");
+    return value;
+  }
+  async function retry(t,button){
+    button.disabled=true;
+    try{
+      await send("task-retry",{key:t.key,revision:t.revision});
+      await load(page);
+      info.textContent="Kayıt güncellendi. İzlemeyi başlatın.";
+    }catch(e){info.textContent=e.message;button.disabled=false}
+  }
+  function row(t){
+    const x=node("details","");
+    const title=[t.channel,t.title,label(t.state)].filter(Boolean).join(" · ");
+    x.append(node("summary",title));
+    const summary=[t.start?time(t.start):"Eski görev","Toplam "+span(t.elapsed)];
+    if(t.raw_bytes)summary.push("Ham kayıt "+size(t.raw_bytes));
+    if(t.output_bytes)summary.push("MP4 "+size(t.output_bytes));
+    if(t.waiting_bytes)summary.push("Gerekli alan "+size(t.waiting_bytes));
+    x.append(node("p",summary.join(" · "),"hint"));
+    x.append(node("p",Object.entries(t.seconds).map(([k,v])=>label(k)+" "+span(v)).join(" · "),"hint"));
+    if(t.retry){
+      const button=node("button","Kaydı koruyarak yeniden dene");button.type="button";
+      button.onclick=()=>retry(t,button);x.append(button);
+    }
+    if(t.count>t.events.length)x.append(node("p","Son "+t.events.length+" olay gösteriliyor.","hint"));
+    if(t.events.length)x.append(node("pre",t.events.map(([ts,state,kind,bytes])=>
+      [time(ts),label(state),events[kind],bytes?size(bytes):""].filter(Boolean).join(" · ")).join("\n")));
+    return x;
+  }
+  async function load(n){
+    if(busy)return;
+    busy=true;
+    try{
+      const result=await send("task-history",{page:n});
+      page=n;
+      el("recordsPage").textContent="Sayfa "+(n+1);
+      el("recordsList").replaceChildren(...result.tasks.map(row));
+      el("recordsPrev").disabled=n===0;
+      el("recordsNext").disabled=!result.more;
+      info.textContent=result.tasks.length?"":"Görev bulunamadı.";
+    }catch(e){info.textContent=e.message}
+    finally{busy=false}
+  }
+  el("recordsRefresh").onclick=()=>load(page);
+  el("recordsPrev").onclick=()=>load(page-1);
+  el("recordsNext").onclick=()=>load(page+1);
+  el("recordsPanel").ontoggle=()=>{if(el("recordsPanel").open)load(0)};
+})();
+</script>

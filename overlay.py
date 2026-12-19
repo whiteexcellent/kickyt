@@ -160,11 +160,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return count
 
 
-def _content(source, data):
+def _content(source, data, duration=None):
     if data.get("sidecar") is True:
         path = source.with_suffix(".chat.json")
-        if not path.exists():
-            raise ValueError(f"Kayıt klasöründe {path.name} bulunamadı.")
+        if not path.exists() and not path.is_symlink():
+            import chat_capture
+            import kickyt
+            meta = kickyt.read_meta(source.parent)
+            for old, actual in meta.get("retained_names", {}).items():
+                if actual == source.name and re.fullmatch(r"video_[0-9]+[.]mp4", old):
+                    path = source.with_name(old).with_suffix(".chat.json")
+                    break
+            if not path.exists() and not path.is_symlink():
+                return chat_capture.stored(source, meta, duration or extras._duration(source))
         info = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve() != path
                 or info.st_size > MAX_FILE):
@@ -175,11 +183,16 @@ def _content(source, data):
 
 
 def _encode(source, temp, profile):
+    extras.encode_video(profile, temp / "out.mp4", lambda codec: _run_encoder(source, temp, profile, codec))
+
+
+def _run_encoder(source, temp, profile, codec):
+    if _cancel.is_set():
+        raise RuntimeError("Sohbetli çıktı iptal edildi.")
     # All filter arguments are fixed. The user's file path only appears in -i.
     command = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-xerror", "-n",
                "-threads", "2", "-protocol_whitelist", "file", "-f", "mov", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
-               "-filter_threads", "2", "-vf", "ass=chat.ass", "-c:v", "libx264",
-               "-threads", "2", "-preset", "veryfast", "-crf", "18", "-c:a", "copy",
+               "-filter_threads", "2", "-vf", "ass=chat.ass", *codec, "-c:a", "copy",
                "-movflags", "+faststart", "out.mp4"]
     proc = subprocess.Popen(command, cwd=temp)
     try:
@@ -188,7 +201,7 @@ def _encode(source, temp, profile):
                 raise RuntimeError("Sohbetli çıktı iptal edildi.")
             automation.require_space(source.parent, 32_000_000, profile)
         if proc.returncode:
-            raise RuntimeError("FFmpeg sohbeti işleyemedi. libass ve libx264 desteğini kontrol edin.")
+            raise subprocess.CalledProcessError(proc.returncode, command)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -207,7 +220,7 @@ def action(data, cfg):
     _active.set()
     try:
         duration = extras._duration(source)
-        rows = parse(_content(source, data), duration, data.get("shift", 0), data.get("start"))
+        rows = parse(_content(source, data, duration), duration, data.get("shift", 0), data.get("start"))
         automation.require_space(source.parent, source.stat().st_size + 32_000_000, profile)
         with tempfile.TemporaryDirectory(dir=source.parent, prefix=".overlay-") as folder:
             temp = Path(folder)

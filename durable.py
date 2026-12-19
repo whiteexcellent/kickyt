@@ -124,10 +124,12 @@ def write_meta(d, meta):
     with _writes:
         with _db(d.parent) as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT revision FROM jobs WHERE folder=?", (d.name,)).fetchone()
+            row = con.execute("SELECT revision,payload FROM jobs WHERE folder=?", (d.name,)).fetchone()
             if row and row[0] != meta.get("_revision"):
                 raise RuntimeError("Görev güncellendi. Güncel durumu tekrar okuyun.")
             rev = (row[0] if row else 0) + 1
+            import task_tools
+            task_tools.record(con, d, meta, rev, json.loads(row[1]) if row else {})
             payload = json.dumps(dict(meta, _revision=rev), ensure_ascii=False, indent=2)
             source = None
             if meta.get("channel_id") is not None and meta.get("id") is not None:
@@ -167,7 +169,7 @@ def recover(root):
 
 
 def _review(d, meta, reason):
-    meta.update(state="needs_review", error=reason)
+    meta.update(state="needs_review", error=reason, review_phase=meta["state"])
     write_meta(d, meta)
     log.error("%s: %s", d.name, reason)
 
@@ -290,6 +292,12 @@ def _cleanup(d, meta):
                 return _review(d, meta, "Yedek artık doğrulanamıyor. Yerel dosyalar korundu.")
         except (OSError, RuntimeError):
             return _review(d, meta, "Yedek okunamıyor. Yerel dosyalar korundu.")
+    if "retained_names" in meta:
+        import task_tools
+        try:
+            task_tools.publish_retained(d, meta)
+        except (ValueError, RuntimeError, OSError):
+            return _review(d, meta, "MP4 adı veya içeriği doğrulanamadı. Dosyalar korundu.")
     for name in expected:
         (d / name).unlink(missing_ok=True)
     for name in (".merge.json", ".hls.jsonl"):
@@ -406,6 +414,9 @@ def process(d, cfg, client=None):
     meta["retain_local"] = bool(cfg["keep_files"])
     plan = {} if meta["retain_local"] else manifest.copy()
     plan.update(meta.get("raw_inputs", {}))
+    if meta["retain_local"] and meta.get("settings", {}).get("original_names"):
+        import task_tools
+        meta["retained_names"] = task_tools.retained_plan(d, meta)
     meta.update(state="cleanup", cleanup_plan=plan)
     write_meta(d, meta)
     return _cleanup(d, meta)

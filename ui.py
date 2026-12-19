@@ -8,6 +8,9 @@ import automation
 import desktop
 import p2_ui
 import overlay
+import task_tools
+import transfer
+import chat_capture
 import updater
 import extras
 import durable
@@ -118,6 +121,7 @@ def panel_bytes():
     template = (desktop.ASSETS / "panel.html").read_text(encoding="utf-8")
     extra = (desktop.ASSETS / "p2.html").read_text(encoding="utf-8")
     template = template.replace("<!-- OVERLAY -->", (desktop.ASSETS / "overlay.html").read_text(encoding="utf-8"))
+    template = template.replace("<!-- TASK_TOOLS -->", (desktop.ASSETS / "task_tools.html").read_text(encoding="utf-8"))
     return template.replace("<!-- P2 -->", extra).encode()
 
 
@@ -138,12 +142,14 @@ def state():
     for d, m in durable.snapshot(root, reverse=True, skip_history=True):
         videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
                        **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")}})
+        if m.get("capture_chat"):
+            videos[-1]["chat"] = chat_capture.status(d)
         videos[-1]["thumbnail_error"] = ", ".join(
             covers[vid] for vid in m.get("uploaded", {}).values() if vid in covers)
     image = cover_path(active)
     issue = token_problem()
     profiles = getattr(jobs.get("worker"), "profiles", []) if running("worker") else []
-    return {"update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
+    return {"paused": transfer.paused(root), "update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
             "free": shutil.disk_usage(root if root.exists() else BASE).free,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
             "running": running("worker"), "auth_running": running("auth"),
@@ -175,7 +181,10 @@ def save(data):
                privacy=data["privacy"], mode=data["mode"], keep_files=bool(data["keep_files"]), backup_dir=str(data["backup_dir"]).strip().strip('"'))
     if cfg["backup_dir"] and not os.path.isdir(cfg["backup_dir"]):
         raise ValueError("Yedek klasörü bulunamadı.")
-    for key in ("min_free_gb", "max_storage_gb"):
+    for key in ("capture_chat", "original_names", "adaptive_network", "video_encoder"):
+        if key in data:
+            cfg[key] = data[key]
+    for key in ("min_free_gb", "max_storage_gb", "download_mbps", "upload_mbps"):
         if key in data:
             cfg[key] = float(data[key])
     if "archive_pages" in data:
@@ -205,13 +214,13 @@ def local_files():
             if folder.resolve().parent != root:
                 continue
             for path in sorted(folder.iterdir()):
-                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4") or path.match("klip_*.mp4") or path.match("sohbet_*.mp4")):
+                if not (path.name == "indiriliyor.part" or path.match("ham_*.ts") or path.match("video_*.mp4") or path.match("klip_*.mp4") or path.match("sohbet_*.mp4") or path.name in m.get("retained_names", {}).values()):
                     continue
                 if not path.is_file() or path.resolve().parent != folder:
                     continue
                 size = path.stat().st_size
                 files.append(dict(key=path.relative_to(root).as_posix(), name=path.name,
-                                  title=m["title"], date=m["date"], size=size, state=m["state"]))
+                                  title=m["title"], date=m["date"], size=size, state=m["state"], editable=task_tools.editable(m,path.name)))
         except (OSError, KeyError, ValueError):
             continue
     return files
@@ -244,8 +253,27 @@ def enqueue(data):
 
 
 def action(name, data):
+    if name in ("task-history", "task-retry"):
+        if name == "task-retry" and (any(running(n) for n in jobs) or extras._export_lock.locked()):
+            raise ValueError("Görevi onarmadan önce izlemeyi durdurup işlemlerin bitmesini bekleyin.")
+        return task_tools.action(name, data, BASE / config()["data_dir"])
+    if name in ("pause-downloads", "resume-monitor"):
+        enabled = data.get("enabled")
+        if type(enabled) is not bool:
+            raise ValueError("Geçersiz tercih.")
+        if name == "pause-downloads":
+            transfer.set_paused(BASE / config()["data_dir"], enabled)
+        else:
+            updater.set_resume(enabled)
+        return {"ok": True}
+    if name == "prune-backups":
+        status = updater.status()
+        if data.get("confirm") is not True or any(running(n) for n in jobs) or extras._export_lock.locked() or status["busy"] or status["ready"] or not status["supported"]:
+            raise ValueError("Yedek temizliği için onay ve boşta bir uygulama gerekli.")
+        return {"ok": True, "removed": updater.prune_backups()}
     if name == "overlay":
-        return overlay.action(data, config())
+        with transfer.awake():
+            return overlay.action(data, config())
     if name == "update-check":
         updater.check()
         return {"ok": True}
@@ -266,6 +294,9 @@ def action(name, data):
         raise ValueError("Hesap değişikliği için izlemeyi durdurun ve giriş işleminin bitmesini bekleyin.")
     if name in ("start", "latest") and not config()["channel"]:
         raise ValueError("Önce Kick kanalını kaydedin.")
+    if name == "p2/clip":
+        with transfer.awake():
+            return p2_ui.action("clip", data, config())
     if name.startswith("p2/"):
         return p2_ui.action(name[3:], data, config())
     if name == "login":
@@ -396,7 +427,13 @@ def main():
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, "KickYT açık. Sistem tepsisinden paneli açın.", "KickYT", 64)
         return
-    updater.startup()
+    try:
+        updater.startup()
+    except RuntimeError as error:
+        if os.name == "nt" and "--background" not in sys.argv:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(error), "KickYT", 16)
+        raise SystemExit(str(error)) from error
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError as exc:

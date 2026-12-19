@@ -36,6 +36,12 @@ DEFAULTS = {
     "keep_files": False,
     "backup_dir": "",  # doluysa silmeden önce buraya kopyalanır (örn. Drive klasörü)
     "data_dir": "kayitlar",
+    "download_mbps": 0,
+    "upload_mbps": 0,
+    "adaptive_network": True,
+    "original_names": True,
+    "capture_chat": False,
+    "video_encoder": 'auto',
     "channels": [], "schedule": "", "notifications": False,
     "manual_vods": [], "archive_pages": 20, "channel_settings": {},
     "min_free_gb": 1, "max_storage_gb": 0,
@@ -63,9 +69,9 @@ def account_id():
     return json.loads(TOKEN.read_text(encoding="utf-8")).get("kickyt_account")
 
 def job_settings(cfg):
-    return {"youtube_account": account_id(), "selected_channel": cfg["channel"], "selected_privacy": cfg["privacy"],
+    return {"capture_chat": cfg.get("capture_chat", False), "youtube_account": account_id(), "selected_channel": cfg["channel"], "selected_privacy": cfg["privacy"],
             "settings": {k: cfg[k] for k in ("title", "description", "tags", "category_id",
-                "quality", "part_hours", "thumbnail", "keep_files", "backup_dir") if k in cfg}}
+                "quality", "part_hours", "thumbnail", "keep_files", "backup_dir", "original_names") if k in cfg}}
 
 def bound_config(cfg, meta):
     return {**cfg, **meta.get("settings", {}),
@@ -108,13 +114,14 @@ def record_loop(cfg, root):
                     now = datetime.now()
                     d = root / now.strftime("%Y-%m-%d_%H-%M-%S")
                     d.mkdir()
-                    write_meta(d, {**job_settings(cfg), "state": "recording", "title": info.get("title") or "Yayın",
+                    write_meta(d, {**job_settings(cfg), "state": "recording", "start_ts": time.time(), "title": info.get("title") or "Yayın",
                                    "date": now.strftime("%d.%m.%Y"), "last_seen": time.time(), "uploaded": {}})
                     log.info("Yayın başladı: %s", info.get("title"))
                 import automation
                 automation.require_space(d, 1_000_000_000, cfg)
                 part = d / f"ham_{int(time.time())}.ts"
-                with subprocess.Popen(STREAMLINK + ["--stream-segment-attempts", "10", "--stream-timeout", "120",
+                import transfer
+                with transfer.awake(), subprocess.Popen(STREAMLINK + ["--stream-segment-attempts", "10", "--stream-timeout", "120",
                                                     "-o", str(part), url, cfg["quality"]]) as recorder:
                     try:
                         while recorder.poll() is None:
@@ -205,7 +212,12 @@ def download(d, cfg):
     cfg = bound_config(cfg, meta)
     if not (d / "ham_1.ts").exists():
         existing = part.stat().st_size if part.is_file() else 0
-        automation.require_space(d, max(0, download_size(cfg, channel_id, meta) - existing), cfg)
+        estimate = download_size(cfg, channel_id, meta)
+        try:
+            automation.require_space(d, max(0, estimate - existing), cfg)
+        except automation.DiskFull as exc:
+            exc.required_total = estimate
+            raise
     log.info("VOD indiriliyor: %s", meta["title"])
     media.download(d, cfg, meta, playlist)
 
@@ -229,6 +241,11 @@ def try_download(d, cfg):
     except Exception as e:
         log.exception("%s indirilemedi, sonra tekrar denenecek", d.name)
         meta = read_meta(d)
+        import automation
+        if isinstance(e, automation.DiskFull):
+            meta["state"] = "queued"
+            if getattr(e, "required_total", None):
+                meta["admission_estimate"] = e.required_total
         meta["fails"] = meta.get("fails", 0) + 1
         meta["retry_at"] = time.time() + min(60 * 2 ** min(meta["fails"], 6), 3600)
         write_meta(d, meta)
@@ -265,12 +282,8 @@ def advance_queue(cfg, root):
         if meta["state"] == "queued" and meta.get("selected_channel") == cfg["channel"]:
             waiting.append((folder, meta))
     if waiting:
-        d, meta = min(waiting, key=lambda pair: pair[1].get("end_ts", 0))
-        if meta["selected_privacy"] != cfg["privacy"]:
-            log.warning("Sıra bekliyor. Seçim sırasındaki görünürlük: %s", meta["selected_privacy"])
-            return
-        meta["state"] = "download"
-        write_meta(d, meta)
+        import task_tools
+        task_tools.admit(cfg, waiting)
 
 
 def discover(cfg, root):
@@ -287,14 +300,14 @@ def discover(cfg, root):
         os.utime(seen, (cutoff, cutoff))
 
 def vod_cycle(profiles, root):
-    import extras
+    import extras, transfer
     for cfg in profiles:
         try:
             discover(cfg, root)
         except Exception:
             log.exception("%s arşivi alınamadı", cfg["channel"])
     for cfg in profiles:
-        if not extras.allowed(cfg):
+        if transfer.paused(root) or not extras.allowed(cfg):
             continue
         try:
             advance_queue(cfg, root)
@@ -383,13 +396,14 @@ def network_errors():
 
 def upload_file(yt, path, title, cfg, description, session=None, on_update=None):
     """Kesintiye dayanıklı yükleme. session verilirse yarım kalan yerden devam eder."""
-    from googleapiclient.http import MediaIoBaseUpload
+    import transfer
     with path.open("rb") as stream:
-        media = MediaIoBaseUpload(stream, mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+        media = transfer.upload_media(stream, cfg)
         return _upload_media(yt, media, path, title, cfg, description, session, on_update)
 
 
 def _upload_media(yt, media, path, title, cfg, description, session, on_update):
+    import transfer
     from googleapiclient.errors import HttpError
     body = {"snippet": {"title": title, "description": description,
                         "tags": cfg["tags"], "categoryId": cfg["category_id"]},
@@ -410,7 +424,7 @@ def _upload_media(yt, media, path, title, cfg, description, session, on_update):
     while response is None:
         error = None
         try:
-            status, response = req.next_chunk()
+            status, response = transfer.next_chunk(req)
             fails = 0
             if status:
                 percent = int(status.progress() * 100)
@@ -537,17 +551,28 @@ def main():
             if not meta.get("selected_channel") and meta["state"] not in ("done", "skipped", "empty", "needs_review"):
                 meta.update(state="needs_review", error="Eski kayıt için kanal doğrulanmalı.")
                 write_meta(file.parent, meta)
-        if sys.argv[1:] == ["son"]:
-            try:
-                return upload_latest(profiles[0], root)
-            finally:
-                automation.retry_thumbnails(root, client=youtube_client)
-        threading.Thread(target=upload_loop, args=(profiles, root), daemon=True).start()
-        log.info("İzleniyor: %s", ", ".join(c["channel"] for c in profiles))
-        if profiles[0]["mode"] == "vod":
-            vod_loop(profiles, root)
-        else:
-            record_loop(profiles[0], root)
+        import chat_capture, transfer
+        single = sys.argv[1:] == ["son"]
+        if single and transfer.paused(root):
+            sys.exit("VOD indirmeleri duraklatıldı. Önce panelden devam ettirin.")
+        watched = profiles[:1] if single else profiles
+        watcher = chat_capture.start(root, watched)
+        try:
+            if single:
+                try:
+                    return upload_latest(profiles[0], root)
+                finally:
+                    automation.retry_thumbnails(root, client=youtube_client)
+                    if watched[0].get("capture_chat"):
+                        chat_capture.drain(root, watched, timeout=30)
+            threading.Thread(target=upload_loop, args=(profiles, root), daemon=True).start()
+            log.info("İzleniyor: %s", ", ".join(c["channel"] for c in profiles))
+            if profiles[0]["mode"] == "vod":
+                vod_loop(profiles, root)
+            else:
+                record_loop(profiles[0], root)
+        finally:
+            watcher.set()
 
 if __name__ == "__main__":
     main()

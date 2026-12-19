@@ -1,2 +1,2 @@
 """Stable release version. Release tags must exactly equal v + VERSION."""
-VERSION = "1.0.1"
+VERSION = "1.1.0"
