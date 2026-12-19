@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event.head_commit.message != 'Verify published KickYT update'
     runs-on: windows-2022
     timeout-minutes: 35
     outputs:
@@ -141,13 +142,33 @@ jobs:
           gh release create "$tag" KickYT-Setup-x64.exe KickYT-Setup-x64.exe.sha256 KickYT-windows-x64.zip KickYT-windows-x64.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KickYT $tag" --latest \
             --notes "Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe pakete dahildir. $signature Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
+
+  verify:
+    needs: release
+    if: always() && !cancelled() && (needs.release.result == 'success' || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Verify published KickYT update'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - name: Verify the published update with the production client
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import time, tempfile, pathlib, updater
+          import time, tempfile, pathlib, updater, json, subprocess
+          from urllib.error import HTTPError
           for attempt in range(6):
               try:
-                  release = updater._latest("1.0.1")
+                  try:
+                      release = updater._latest("1.0.1")
+                  except HTTPError as exc:
+                      if exc.code not in (403, 429):
+                          raise
+                      print("Using authenticated release metadata after API limit")
+                      data = subprocess.check_output(["gh", "api", updater.API])
+                      release = updater._release(json.loads(data), "1.0.1")
                   assert release and release.version == updater.VERSION
                   with tempfile.TemporaryDirectory() as tmp:
                       updater._download(pathlib.Path(tmp)/updater.ASSET, release)
