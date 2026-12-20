@@ -1,4 +1,5 @@
 """Crash-safe downloads of closed, unencrypted MPEG-TS HLS VODs and MP4 remux."""
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -211,19 +212,105 @@ def _resume(log, stream, identity, count, published):
     return n
 
 
-def _probe(path):
+class LiveGapError(RuntimeError):
+    """An unsafe timeline must not be published automatically."""
+
+
+MAX_SECONDS = 12 * 3600
+MAX_BYTES = 256_000_000_000
+
+
+def upload_limits(seconds, size):
+    if not math.isfinite(seconds) or not 0 < seconds <= MAX_SECONDS or not 0 < size <= MAX_BYTES:
+        raise ValueError("YouTube sınırı aşıldı. 12 saat ve 256 GB sınırları içinde parçalara bölün.")
+
+
+def _segment_seconds(part_hours, total, size):
+    # Leave room for a late keyframe and bitrate variation. Check every real output below.
+    return max(1, int(min(part_hours * 3600, MAX_SECONDS - 300, .93 * MAX_BYTES * total / size)))
+
+
+def _live_gaps(paths, inputs):
+    for path, nxt, summary in zip(paths, paths[1:], inputs):
+        start = int(path.stem.split("_")[1])
+        delta = int(nxt.stem.split("_")[1]) - start - summary["duration"]
+        if abs(delta) > 5:
+            issue = "boşluk" if delta > 0 else "çakışma"
+            raise LiveGapError(f"Canlı kayıtta yaklaşık {abs(delta):.1f} sn {issue} olabilir. "
+                               "Ham dosyalar korundu. Zaman çizelgesini kontrol edin.")
+
+
+def _packet_gaps(lines):
+    previous = None
+    for line in lines:
+        field = line.partition(b",")[0].strip()
+        if not field or field == b"N/A":
+            continue
+        try:
+            stamp = float(field)
+        except ValueError:
+            raise LiveGapError("Canlı kayıt zaman çizelgesi okunamadı.") from None
+        if not math.isfinite(stamp) or (previous is not None and not -.25 <= stamp - previous <= 2):
+            raise LiveGapError("Canlı kayıtta kopma veya zaman sıçraması saptandı. Ham dosyalar korundu.")
+        previous = stamp
+    if previous is None:
+        raise LiveGapError("Canlı kayıtta görüntü zaman damgası yok. Ham dosyalar korundu.")
+
+
+def _check_live_timeline(path):
+    # Stream decode timestamps so long recordings do not allocate a per-frame list.
+    args = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+            "packet=dts_time", "-of", "csv=p=0", str(path)]
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as process:
+        try:
+            _packet_gaps(process.stdout)
+        except BaseException:
+            process.kill()
+            raise
+        if process.wait():
+            raise LiveGapError("Canlı kayıt paketleri doğrulanamadı. Ham dosyalar korundu.")
+
+
+def quality(path):
     output = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
-                                      "stream=codec_type,duration:format=duration", "-of", "json", str(path)],
-                                     timeout=120)
+        "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,start_time:"
+        "format=duration,bit_rate", "-of", "json", str(path)], timeout=120)
     info = json.loads(output)
     duration = float(info["format"]["duration"])
-    tracks = {s["codec_type"] for s in info["streams"]}
-    if "video" not in tracks or not math.isfinite(duration) or duration <= 0:
+    video = next((s for s in info["streams"] if s["codec_type"] == "video"), None)
+    audio = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+    if not video or not math.isfinite(duration) or duration <= 0:
         raise RuntimeError("Geçersiz video: " + path.name)
-    for stream in info["streams"]:
-        if stream["codec_type"] in ("video", "audio") and "duration" in stream:
+    for stream in (video, audio):
+        if stream and "duration" in stream:
             _duration(duration, float(stream["duration"]))
-    return duration, "audio" in tracks
+    try:
+        rate = video.get("avg_frame_rate")
+        fps = float(Fraction(video["r_frame_rate"] if rate in (None, "0/0") else rate))
+        width, height = int(video["width"]), int(video["height"])
+        bitrate = int(info["format"]["bit_rate"])
+        if min(fps, width, height, bitrate) <= 0 or not math.isfinite(fps):
+            raise ValueError
+    except (ValueError, KeyError, ZeroDivisionError, OverflowError) as exc:
+        raise RuntimeError("Çözünürlük, FPS veya bit hızı doğrulanamadı.") from exc
+    offset = None
+    if audio:
+        if not all("start_time" in x for x in (audio, video)):
+            raise RuntimeError("Ses ve görüntü zaman damgaları eksik.")
+        offset = float(audio["start_time"]) - float(video["start_time"])
+        if not math.isfinite(offset) or abs(offset) > .25:
+            raise RuntimeError("Ses ve görüntü başlangıçları uyuşmuyor.")
+        if all("duration" in x for x in (audio, video)):
+            drift = offset + float(audio["duration"]) - float(video["duration"])
+            if not math.isfinite(drift) or abs(drift) > .5:
+                raise RuntimeError("Ses ve görüntü bitişleri uyuşmuyor.")
+    return dict(duration=duration, width=width, height=height, fps=fps, bitrate=bitrate,
+                audio=bool(audio), codec=video.get("codec_name"), av_offset=offset)
+
+
+def _probe(path):
+    result = quality(path)
+    return result["duration"], result["audio"]
 
 
 def _duration(actual, expected):
@@ -272,6 +359,9 @@ def _download(d, cfg, meta, playlist):
         log.seek(0)
         with transfer.awake():
             start = _resume(log, stream, identity, len(segments), target == raw)
+        import metrics
+        meter = metrics.Meter(d, "download", len(segments))
+        meter.reset(start, stream.tell())
         for index in range(start, len(segments)):
             url = segments[index][1]
             block, _ = _fetch(url)
@@ -284,6 +374,7 @@ def _download(d, cfg, meta, playlist):
             _sync(stream)
             log.write(row)
             _sync(log)
+            meter.update(index + 1, stream.tell())
             del block
     seconds, audio = _probe(target)
     _duration(seconds, total)
@@ -366,11 +457,12 @@ def merge(d, part_hours):
         return _publish(d, stage, json.loads(receipt.read_text(encoding="utf-8")))
     if any(d.glob("video_*.mp4")):
         raise RuntimeError("Önceki MP4 kaydı bulundu. Üzerine yazılmadı.")
-    raws = sorted(d.glob("ham_*.ts"))
+    raws = list(d.glob("ham_*.ts"))
     if not raws:
         return False
     if any(not re.fullmatch(r"ham_\d+\.ts", p.name) or not p.stat().st_size for p in raws):
         raise RuntimeError("Eksik veya geçersiz ham kayıt.")
+    raws.sort(key=lambda p: int(p.stem[4:]))
     for raw in raws:
         _safe(raw)
     stage.mkdir(exist_ok=True)
@@ -378,30 +470,51 @@ def merge(d, part_hours):
     _stage(d, stage)
     for p in stage.glob("video_*.mp4"):
         p.unlink()
-    _space(d, sum(p.stat().st_size for p in raws))
-    inputs = [_probe(p) for p in raws]
-    if len({a for _, a in inputs}) != 1:
-        raise RuntimeError("Ham parçalarda ses kanalı uyuşmuyor.")
+    import metrics
+    size = sum(p.stat().st_size for p in raws)
+    _space(d, size)
+    inputs = [quality(p) for p in raws]
+    if len({(q["audio"], q["codec"], q["width"], q["height"]) for q in inputs}) != 1:
+        raise LiveGapError("Ham parçalarda görüntü veya ses kanalı uyuşmuyor.")
+    if not (d / ".hls.jsonl").exists():
+        _live_gaps(raws, inputs)
+        for path in raws:
+            _check_live_timeline(path)
+    total = math.fsum(q["duration"] for q in inputs)
     listing = d / "liste.txt"
     listing.write_text("".join(f"file '{p.name}'\n" for p in raws), encoding="utf-8")
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-n", "-f", "concat",
-                    "-safe", "1", "-i", str(listing), "-map", "0:v:0", "-map", "0:a:0?",
-                    "-c", "copy", "-f", "segment", "-segment_time", str(int(part_hours * 3600)),
-                    "-segment_format_options", "movflags=+faststart", "-reset_timestamps", "1",
-                    str(stage / "video_%02d.mp4")], check=True)
-    _stage(d, stage)
-    videos = sorted(stage.glob("video_*.mp4"))
-    outputs = [_probe(p) for p in videos]
-    if not outputs or any(a != inputs[0][1] for _, a in outputs):
-        raise RuntimeError("MP4 ses/görüntü doğrulaması başarısız.")
-    _duration(sum(t for t, _ in outputs), sum(t for t, _ in inputs))
+    segment = _segment_seconds(part_hours, total, size)
+    for attempt in range(4):
+        metrics.run_ffmpeg(d, "merge", total, [
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-n", "-f", "concat",
+            "-safe", "1", "-i", str(listing), "-map", "0:v:0", "-map", "0:a:0?",
+            "-c", "copy", "-f", "segment", "-segment_time", str(segment),
+            "-segment_format_options", "movflags=+faststart", "-reset_timestamps", "1",
+            str(stage / "video_%02d.mp4")])
+        _stage(d, stage)
+        videos = sorted(stage.glob("video_*.mp4"), key=lambda p: int(p.stem[6:]))
+        outputs = [quality(p) for p in videos]
+        if not outputs or any(any(q[k] != inputs[0][k] for k in ("audio", "width", "height", "codec"))
+                              for q in outputs):
+            raise RuntimeError("MP4 ses/görüntü doğrulaması başarısız.")
+        try:
+            for p, q in zip(videos, outputs):
+                upload_limits(q["duration"], p.stat().st_size)
+            break
+        except ValueError as exc:
+            if segment <= 1 or attempt == 3:
+                raise LiveGapError("Anahtar kare aralıkları YouTube sınırlarını aşıyor. Ham kayıt korundu.") from exc
+            segment //= 2
+            for p in videos:
+                p.unlink()
+    _duration(math.fsum(q["duration"] for q in outputs), total)
     hashes = {}
-    for p in videos:
+    for p, q in zip(videos, outputs):
         # Decode both streams to detect damaged frames without producing another media file.
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "1",
+        metrics.run_ffmpeg(d, "decode", q["duration"], ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-filter_threads", "1",
                         "-threads:v", "2", "-threads:a", "1", "-i", str(p),
                         "-map", "0:v:0", "-map", "0:a:0?", "-threads", "1",
-                        "-f", "null", "-"], check=True)
+                        "-f", "null", "-"])
         with p.open("r+b") as f:
             _sync(f)
         hashes[p.name] = _digest(p)

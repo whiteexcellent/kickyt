@@ -11,6 +11,7 @@ import unicodedata
 
 import automation
 import durable
+import metrics
 
 _FOLDER = re.compile(r"[\w-]+")
 _INTERNAL = re.compile(r"video_[0-9]+\.mp4", re.I)
@@ -121,7 +122,7 @@ def source_path(root, key):
 
 
 def admit(cfg, waiting):
-    """Pick the oldest admissible job. Selection never contacts the provider."""
+    """Pick an admissible job by priority, then age. Selection never contacts the provider."""
     if not waiting:
         return
     root = waiting[0][0].parent
@@ -130,7 +131,7 @@ def admit(cfg, waiting):
     if quota:
         free = min(free, quota - automation._usage(root))
     probe = None
-    for d, meta in sorted(waiting, key=lambda pair: pair[1].get("end_ts", 0)):
+    for d, meta in sorted(waiting, key=lambda pair: (-pair[1].get("priority", 0), pair[1].get("end_ts", 0))):
         if (d.parent != root or meta.get("selected_privacy") != cfg["privacy"]
                 or meta.get("selected_channel") != cfg["channel"] or meta["state"] != "queued"):
             continue
@@ -175,7 +176,9 @@ def record(db, d, meta, rev, previous):
     if state == "skipped":
         return
     kind = "state"
-    if meta.get("manual_retry") != previous.get("manual_retry"):
+    if meta.get("priority") != previous.get("priority"):
+        kind = "priority"
+    elif meta.get("manual_retry") != previous.get("manual_retry"):
         kind = "retry"
     elif meta.get("waiting_bytes") and not previous.get("waiting_bytes"):
         kind = "disk"
@@ -217,6 +220,25 @@ def _retry_state(m):
     return None
 
 
+def _advice(m):
+    # Never return raw exception details (they can contain session addresses).
+    if m.get("waiting_bytes"):
+        return "Diskte yer açın veya depolama kotasını artırın. Uygun görevler sıraya otomatik alınır."
+    if m["state"] == "needs_review" and m.get("in_flight"):
+        return "YouTube Studio’da hedef kanalı ve videoyu doğrulayın. Kimliği eşleştirmeden tekrar yüklemeyin."
+    if not (m.get("error") or m["state"] == "needs_review"):
+        return ""
+    phase = m.get("review_phase", m["state"])
+    return {
+        "download":"Ağ bağlantısını ve yayının hâlâ erişilebilir olduğunu kontrol edin.",
+        "ended":"Ham kaydı koruyun. Boş alanı, FFmpeg ve FFprobe kurulumunu kontrol edin.",
+        "merged":"YouTube oturumunu, kanalın uzun video iznini ve günlük yükleme sınırını kontrol edin.",
+        "backup":"Yedek diskin bağlı ve yazılabilir olduğunu kontrol edin.",
+        "verifying":"YouTube Studio’da kanal, görünürlük ve işleme durumunu kontrol edin.",
+        "cleanup":"Dosyaları ve yedeği geri yükleyin. Doğrulama başarısızsa yerel kayıt korunur.",
+    }.get(phase, "Görev kaydını ve kaynak dosyaları kontrol edin. Belirsiz yüklemeyi tekrarlamayın.")
+
+
 def _history(root, key, page):
     if not (root / durable.DATABASE).is_file():
         return {"tasks": [], "more": False}
@@ -248,6 +270,7 @@ def _history(root, key, page):
             tasks.append(dict(key=name, title=m.get("title") or name, channel=m.get("selected_channel"),
                               state=m["state"], revision=m.get("_revision"), retry=bool(_retry_state(m)),
                               waiting_bytes=m.get("waiting_bytes"), start=start,
+                              priority=bool(m.get("priority")), advice=_advice(m),
                               elapsed=max(0,end-start) if start else None, seconds=seconds,
                               raw_bytes=sizes.get("ended"), output_bytes=sizes.get("merged"),
                               count=len(events), events=events[-100:]))
@@ -256,6 +279,22 @@ def _history(root, key, page):
 
 def action(name, data, root):
     root = Path(root).resolve()
+    if name == "task-metrics":
+        return metrics.snapshot(root)
+    if name == "task-eco":
+        metrics.set_eco(root, data.get("enabled"))
+        return {"ok": True}
+    if name == "task-priority":
+        d = _folder(root, data.get("key"))
+        meta = durable.read_meta(d)
+        if (type(data.get("revision")) != int or data["revision"] != meta.get("_revision")
+                or meta["state"] != "queued" or type(data.get("enabled")) != bool):
+            raise ValueError("Kuyruk değişti. Geçmişi yenileyin.")
+        # Only queued jobs are mutable. CAS prevents an overlapping worker
+        # admission from being rolled back to queued by the dashboard.
+        meta["priority"] = time.time_ns() if data["enabled"] else 0
+        durable.write_meta(d, meta)
+        return {"ok": True}
     if name == "task-history":
         page = data.get("page", 0)
         if type(page) != int or not 0 <= page <= 100000:

@@ -138,13 +138,14 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(ui.state()["videos"][0]["thumbnail_error"], "bekliyor")
 
 
-    def test_live_cannot_replace_multi_channel_settings(self):
+    def test_live_preserves_other_channels(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(ui, "BASE", Path(folder)):
             config = ui.BASE / "config.json"
             original = json.dumps({"channel":"demo","channels":["other"],"mode":"vod"})
             config.write_text(original)
             data = dict(channel="demo", title="t", description="d", privacy="private", mode="record",
                         keep_files=True, backup_dir="", next="3", next_was="3")
-            with self.assertRaises(ValueError):
-                ui.save(data)
-            self.assertEqual(config.read_text(), original)
+            ui.save(data)
+            cfg = ui.config()
+            self.assertEqual(cfg["channels"], ["other"])
+            self.assertEqual([c["mode"] for c in ui.extras.channels(cfg)], ["record","vod"])

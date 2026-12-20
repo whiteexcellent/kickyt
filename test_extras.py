@@ -41,22 +41,19 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("schedule", profiles[2])
         self.assertEqual(cfg["channel"], "A")
         cfg["channel_settings"]["a"]["mode"] = "record"
-        with self.assertRaisesRegex(ValueError, "tek kanallıdır"):
-            extras.channels(cfg)
+        self.assertEqual([p.get("mode", "vod") for p in extras.channels(cfg)], ["record", "vod", "vod"])
         cfg["channels"] = []
         self.assertEqual(extras.channels(cfg)[0]["mode"], "record")
 
     def test_mixed_recording_plans(self):
         cfg = dict(channel="main", channels=["side"], mode="record",
                    channel_settings={"main": {"mode": "vod"}})
-        with self.assertRaisesRegex(ValueError, "Ek kanal side"):
-            extras.channels(cfg)
+        self.assertEqual([c["mode"] for c in extras.channels(cfg)], ["vod", "vod"])
         cfg["channel_settings"]["side"] = {"mode": "vod"}
         self.assertEqual([c["mode"] for c in extras.channels(cfg)], ["vod", "vod"])
         cfg["mode"] = "vod"
         cfg["channel_settings"]["side"]["mode"] = "record"
-        with self.assertRaisesRegex(ValueError, "Ek kanal side"):
-            extras.channels(cfg)
+        self.assertEqual([c["mode"] for c in extras.channels(cfg)], ["vod", "record"])
 
     def test_panel_atomic_settings(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(kickyt, "BASE", Path(folder)):
@@ -187,7 +184,7 @@ class PanelEventTests(unittest.TestCase):
           onP2State(state);
           assert.deepEqual(events,[["KickYT · Kontrol gerekli","vod_2"],["KickYT · Tamamlandı","vod_2"]]);
           await controls.extraPrefs.onsubmit(submit);
-          assert.deepEqual(requests[0],["/p2/settings",state.config]);
+          assert.deepEqual(requests[0],["/p2/settings",{...state.config,live_channels:[]}]);
           controls.extraVideo.value="vod_1/video_00.mp4";
           document.getElementById("clipStart").value="1";document.getElementById("clipEnd").value="2";document.getElementById("extraMute").checked=true;
           await controls.extraClip.onsubmit(submit);

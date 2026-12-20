@@ -2,6 +2,8 @@
   "channel": "",
   "mode": "vod",
   "quality": "best",
+  "playlist_id": "",
+  "max_downloads": 1,
   "privacy": "private",
   "title": "Yayın Tekrarı Bölüm {bolum}",
   "first_episode": 1,

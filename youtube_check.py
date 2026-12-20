@@ -21,7 +21,7 @@ class CheckError(Exception):
 
 def _account():
     try:
-        token = json.loads(kickyt.TOKEN.read_text(encoding="utf-8"))
+        token = kickyt.read_token()
         required = ("kickyt_account", "refresh_token", "client_id", "client_secret")
         if (not isinstance(token, dict) or not isinstance(token.get("scopes"), list)
                 or not all(isinstance(token.get(k), str) and token[k].strip() for k in required)

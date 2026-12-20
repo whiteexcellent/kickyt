@@ -15,7 +15,7 @@ import zipfile
 
 ASSET = "KickYT-windows-x64.zip"
 REQUIRED = {"KickYT.exe", "_internal/panel.html", "_internal/p2.html", "_internal/overlay.html",
-            "_internal/task_tools.html", "_internal/KickYT-Recovery.exe",
+            "_internal/sigstore-production.json", "_internal/task_tools.html", "_internal/KickYT-Recovery.exe",
             "_internal/tools/ffmpeg.exe", "_internal/tools/ffprobe.exe",
             "_internal/tools/FFmpeg-LICENSE.txt", "_internal/tools/FFmpeg-SOURCE.txt",
             "_internal/tools/SHA256SUMS.txt"}
@@ -53,6 +53,8 @@ def _check_tools(folder):
 def probe_ui(ui):
     """Exercise bundled discovery data and the actual HTTP handler in a clean install."""
     if getattr(sys, "frozen", False):
+        import updater
+        updater._verifier()
         _check_tools(Path(sys._MEIPASS) / "tools")
     from google.auth.credentials import AnonymousCredentials
     from googleapiclient.discovery import build
@@ -107,7 +109,7 @@ def bundle(source, output):
         files[rel] = path
     if not REQUIRED.issubset(files):
         raise ValueError("Paket dosyaları eksik.")
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name, path in sorted(files.items()):
             archive.write(path, "KickYT/" + name)
 

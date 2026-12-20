@@ -14,6 +14,8 @@ import chat_capture
 import updater
 import extras
 import durable
+import safe_logs, panel_data
+from urllib.parse import parse_qs, urlsplit
 
 TRAY = False
 
@@ -28,7 +30,7 @@ def running(name):
 def token_problem():
     """Local readiness only. A valid refresh token can renew expired access."""
     try:
-        token = json.loads(kickyt.TOKEN.read_text(encoding="utf-8"))
+        token = kickyt.read_token()
     except FileNotFoundError:
         return "Önce YouTube ile giriş yapın."
     except (ValueError, OSError):
@@ -80,12 +82,14 @@ def start(name, args):
     command = desktop.launch_command(worker=True)
     if name == "youtube_test":
         command = [sys.executable, "--youtube-check"] if getattr(sys, "frozen", False) else [sys.executable, str(BASE / "youtube_check.py")]
-    with open(BASE / f"{name}.out", "w", encoding="utf-8") as out:
-        jobs[name] = subprocess.Popen(command + args,
-                                      stdout=out, stderr=out, start_new_session=True,
-                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                      env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-
+    path = BASE / f"{name}.out"
+    path.write_bytes(b"")
+    jobs[name] = subprocess.Popen(command + args,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED":"1"})
+    if jobs[name].stdout is not None:
+        threading.Thread(target=safe_logs.drain, args=(jobs[name].stdout, path), daemon=True).start()
     jobs[name].profiles = profiles
 
 
@@ -132,16 +136,24 @@ def tail(path, n=60):
         source.seek(max(0, source.seek(0, 2) - 65536))
         return "\n".join(source.read().decode("utf-8", errors="replace").splitlines()[-n:])
 
-def state():
+def state(page=1):
     cfg = config()
     active = active_config(cfg)
     counter = BASE / "bolum.txt"
     videos = []
     root = BASE / cfg["data_dir"]
     covers = automation.thumbnail_errors(root) if root.exists() else {}
-    for d, m in durable.snapshot(root, reverse=True, skip_history=True):
+    try:
+        rows, page, pages, total = panel_data.page(root, page)
+        queue_error = False
+    except panel_data.sqlite3.DatabaseError:
+        rows, page, pages, total = [], 1, 1, 0
+        queue_error = True
+    for d, m in rows:
         videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
-                       **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "error")}})
+                       **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "_revision", "in_flight", "error")}})
+        if m.get("error"):
+            videos[-1]["error"] = safe_logs.clean(m["error"])
         if m.get("capture_chat"):
             videos[-1]["chat"] = chat_capture.status(d)
         videos[-1]["thumbnail_error"] = ", ".join(
@@ -149,7 +161,8 @@ def state():
     image = cover_path(active)
     issue = token_problem()
     profiles = getattr(jobs.get("worker"), "profiles", []) if running("worker") else []
-    return {"paused": transfer.paused(root), "update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
+    return {"queue_error": queue_error, "page": page, "total_pages": pages, "total_videos":total,
+            "upload_paused": transfer.upload_paused(root), "paused": transfer.paused(root), "update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
             "free": shutil.disk_usage(root if root.exists() else BASE).free,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
             "running": running("worker"), "auth_running": running("auth"),
@@ -187,6 +200,13 @@ def save(data):
     for key in ("min_free_gb", "max_storage_gb", "download_mbps", "upload_mbps"):
         if key in data:
             cfg[key] = float(data[key])
+    if "playlist_id" in data:
+        cfg["playlist_id"] = str(data["playlist_id"]).strip()
+    if "max_downloads" in data:
+        value = str(data["max_downloads"])
+        if value not in ("1","2","3","4"):
+            raise ValueError("Eş zamanlı indirme sayısı 1 ile 4 arasında olmalı.")
+        cfg["max_downloads"] = int(value)
     if "archive_pages" in data:
         cfg["archive_pages"] = int(data["archive_pages"])
     if "manual_vods" in data:
@@ -253,7 +273,35 @@ def enqueue(data):
 
 
 def action(name, data):
-    if name in ("task-history", "task-retry"):
+    if name in ("health", "upload-pause", "queue-backup", "queue-restore", "reconcile", "diagnostics"):
+        root = BASE / config()["data_dir"]
+        if name == "diagnostics":
+            return panel_data.diagnostics(root, BASE)
+        if name == "health":
+            require_login()
+            info = kickyt.youtube_health(playlist=active_config(config()).get("playlist_id"))
+            return {"longUploadsStatus": info["longUploadsStatus"], "account": info["account"]}
+        if name == "upload-pause":
+            if type(data.get("paused")) is not bool:
+                raise ValueError("Duraklatma tercihi geçersiz.")
+            transfer.set_upload_paused(root, data["paused"])
+            return {"ok":True}
+        if any(running(n) for n in jobs) or extras._export_lock.locked():
+            raise ValueError("Önce izlemeyi durdurup işlemlerin bitmesini bekleyin.")
+        if name == "queue-restore":
+            if data.get("confirm") is not True:
+                raise ValueError("Kurtarma için onay verin.")
+            with durable.worker_lock(root):
+                durable.recover(root)
+            return {"ok": True}
+        if name == "queue-backup":
+            with durable.worker_lock(root):
+                if not durable.backup_queue(root):
+                    raise ValueError("Yedeklenecek görev veritabanı bulunamadı.")
+            return {"ok":True}
+        require_login()
+        return durable.reconcile(root, data.get("key"), data.get("video_id"), data.get("revision"))
+    if name in ("task-history", "task-retry", "task-priority", "task-metrics", "task-eco"):
         if name == "task-retry" and (any(running(n) for n in jobs) or extras._export_lock.locked()):
             raise ValueError("Görevi onarmadan önce izlemeyi durdurup işlemlerin bitmesini bekleyin.")
         return task_tools.action(name, data, BASE / config()["data_dir"])
@@ -373,7 +421,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             return self.send(200, panel_bytes(), "text/html; charset=utf-8")
         if path == "/state":
-            return self.send(200, state())
+            raw = parse_qs(urlsplit(self.path).query).get("page", ["1"])[0]
+            page = int(raw) if raw.isascii() and raw.isdigit() and len(raw)<=9 else 1
+            try:
+                return self.send(200, state(page))
+            except panel_data.sqlite3.DatabaseError:
+                return self.send(503, {"error":"Kuyruk okunamadı. İzlemeyi yeniden başlatıp kurtarmayı deneyin."})
         image = cover_path(active_config(config()))
         if path == "/thumb" and image.is_file():
             return self.send(200, image.read_bytes(), "image/jpeg")
@@ -395,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = action(name, data)
             self.send(200, result or {"ok": True})
         except Exception as e:
-            self.send(400, {"error": str(e)})
+            self.send(400, {"error": safe_logs.clean(e)})
 
 def main():
     global PORT, TRAY

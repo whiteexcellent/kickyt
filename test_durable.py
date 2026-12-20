@@ -21,7 +21,7 @@ class DurableTests(unittest.TestCase):
         self.raw = self.d / "ham_1.ts"
         self.raw.write_bytes(b"raw")
         self.meta = dict(state="merged", title="test", episode=1, date="01.01.2026",
-                         channel_id=10, id="1", uploaded={})
+                         channel_id=10, id="1", uploaded={}, youtube_account="owner", selected_privacy="private")
         self.cfg = dict(kickyt.DEFAULTS, channel="demo", thumbnail="", keep_files=False)
         self.client = Mock()
         self.response("processed", "succeeded")
@@ -31,7 +31,7 @@ class DurableTests(unittest.TestCase):
 
     def response(self, status, processing):
         self.client().videos().list().execute.return_value = {"items": [
-            {"id": "VID", "status": {"uploadStatus": status},
+            {"id": "VID", "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": status},
              "processingDetails": {"processingStatus": processing}}]}
 
     def run_job(self):

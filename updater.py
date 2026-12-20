@@ -23,6 +23,8 @@ BASE = Path(sys.executable).resolve().parent
 API = "https://api.github.com/repos/whiteexcellent/kickyt/releases/latest"
 WEB = "https://github.com/whiteexcellent/kickyt/releases"
 ASSET = "KickYT-windows-x64.zip"
+BUNDLE = "KickYT-provenance.sigstore.json"
+WORKFLOW = "https://github.com/whiteexcellent/kickyt/.github/workflows/windows.yml"
 MAX_ZIP = 512 * 1024**2
 MAX_TREE = 1536 * 1024**2
 _guard = threading.Lock()
@@ -97,7 +99,59 @@ def _verify(path, release):
             raise ValueError("Paket özeti uyuşmuyor.")
 
 
+def _verifier():
+    # Read the pinned production trust store directly, never from the user's cache.
+    from importlib.resources import files, as_file
+    from sigstore.models import TrustedRoot
+    from sigstore.verify import Verifier
+    if getattr(sys, "frozen", False):
+        root = Path(sys._MEIPASS) / "sigstore-production.json"
+        return Verifier(trusted_root=TrustedRoot.from_file(str(root)))
+    root = files("sigstore._store").joinpath("https%3A%2F%2Ftuf-repo-cdn.sigstore.dev", "trusted_root.json")
+    with as_file(root) as path:
+        return Verifier(trusted_root=TrustedRoot.from_file(str(path)))
+
+
+def _statement(raw, release):
+    from sigstore.models import Bundle
+    from sigstore.verify import policy
+    identities = [
+        policy.Identity(identity=WORKFLOW + "@" + ref, issuer="https://token.actions.githubusercontent.com")
+        for ref in ("refs/heads/main", "refs/tags/v" + release.version)
+    ]
+    content_type, payload = _verifier().verify_dsse(Bundle.from_json(raw), policy.AnyOf(identities))
+    if content_type != "application/vnd.in-toto+json":
+        raise ValueError("Beklenmeyen imza türü.")
+    return json.loads(payload)
+
+
+def _verify_bundle(raw, release, installer=None):
+    """Bind the published version and ZIP to one GitHub Actions signature."""
+    _version(release.version)
+    if not 0 < len(raw) <= 1024**2:
+        raise ValueError("İmza dosyası boyutu geçersiz.")
+    statement = _statement(raw, release)
+    if (statement.get("_type") != "https://in-toto.io/Statement/v1"
+            or statement.get("predicateType") != "https://slsa.dev/provenance/v1"):
+        raise ValueError("Paket kaynağı doğrulanamadı.")
+    expected = {ASSET: release.digest, "KickYT.version": hashlib.sha256(release.version.encode("ascii")).hexdigest()}
+    if installer is not None:
+        expected["KickYT-Setup-x64.exe"] = recovery.digest(installer)
+    for name, digest in expected.items():
+        matches = [item["digest"]["sha256"] for item in statement["subject"] if item["name"] == name]
+        if matches != [digest]:
+            raise ValueError("İmzalanan sürüm veya paket özeti farklı.")
+
+
+def _authenticate(release):
+    with _open(f"{WEB}/download/v{release.version}/{BUNDLE}") as response:
+        if response.status != 200:
+            raise ValueError("Sürüm imzası indirilemedi.")
+        _verify_bundle(response.read(1024**2 + 1), release)
+
+
 def _download(path, release):
+    _authenticate(release)
     if shutil.disk_usage(path.parent).free < release.size + 512 * 1024**2:
         raise ValueError("Güncelleme için yeterli alan yok.")
     total = 0
@@ -386,6 +440,36 @@ def on_idle_exit():
         return False
 
 
+def _snapshot_data(base, previous):
+    """Called under the worker lock. Keep user data separate from prunable program backups."""
+    import durable
+    root = _root(base)
+    db = durable.backup_queue(root)
+    if db is None and (root / durable.DATABASE).exists():
+        raise RuntimeError("Görev veritabanı yedeklenemedi.")
+    settings = ("config.json", "youtube-wait.json", "bolum.txt",
+                ".disable-automatic-updates", ".resume-monitor-after-update")
+    sources = [(base / name, name) for name in settings if os.path.lexists(base / name)]
+    if db is not None:
+        sources.append((db, durable.DATABASE))
+    if not sources:
+        return
+    with tempfile.TemporaryDirectory(prefix=".kickyt-snapshot-", dir=base) as tmp:
+        directory = Path(tmp)
+        data = directory / "snapshot"
+        data.mkdir()
+        recorded = {}
+        for path, name in sources:
+            recovery.copy_sync(path, data / name)
+            recorded[name] = recovery.digest(path)
+            if recovery.digest(data / name) != recorded[name]:
+                raise RuntimeError("Güncelleme öncesi yedek doğrulanamadı.")
+        recovery._write(data / "snapshot.json", {"version": previous, "files": recorded})
+        target = base / (".kickyt-data-" + directory.name.split(".kickyt-snapshot-")[1])
+        data.rename(target)
+        return target
+
+
 def _install(base, candidate, previous):
     """Copy just bundled program files. Keep the previous executable and runtime together."""
     if (_version(previous) >= _version(VERSION) or
@@ -397,6 +481,7 @@ def _install(base, candidate, previous):
         raise ValueError("Kurulum yolu geçersiz.")
     if os.path.lexists(base / recovery.JOURNAL):
         raise RuntimeError("Yarım kalan güncelleme kurtarılmalı.")
+    _snapshot_data(base, previous)
     backup = Path(tempfile.mkdtemp(prefix=recovery.PREFIX, dir=base))
     with tempfile.TemporaryDirectory(prefix=".kickyt-new-", dir=base) as temp:
         incoming = Path(temp)
@@ -456,6 +541,7 @@ def apply_pending():
                 return 1
             package = BASE.parent / ASSET
             _verify(package, release)
+            _authenticate(release)
             with tempfile.TemporaryDirectory(dir=BASE.parent) as tmp:
                 candidate = _extract(package, Path(tmp))
                 try:

@@ -11,11 +11,13 @@ Bu özellik paketlenmiş Windows sürümünde çalışır. Kaynaktan çalıştı
 
 Yalnızca whiteexcellent/kickyt deposunun en son kararlı GitHub Release kaydı kullanılır. Etiket biçimi vX.Y.Z, paket adı KickYT-windows-x64.zip olmalıdır. Sürüm numarası version.py ile eşleşmelidir. Her main derlemesi otomatik güncelleme değildir. Etiketli sürüm yayımlanması gerekir.
 
-Yalnızca HTTPS üzerinden sabit depo adresi ve GitHub sürüm varlıklarının indirme adresi kabul edilir. GitHub API tarafından bildirilen SHA-256 özeti, paket boyutu ve sürüm kontrol edilir. Bu, GitHub ve depo yayınlama yetkilerine dayanan bir güven modelidir. Paket doğrulaması kod imzasından bağımsızdır. Windows imzası için ilgili sürümün imzalama sonucunu kontrol edin. Özet eksikse, sürüm eskiyse veya doğrulama başarısızsa kurulum yapılmaz.
+Yalnızca HTTPS üzerinden sabit depo adresi ve GitHub sürüm varlıklarının indirme adresi kabul edilir. GitHub API tarafından bildirilen SHA-256 özeti, paket boyutu ve sürüm kontrol edilir. 1.2.0 ve sonraki güncelleyiciler ayrıca `KickYT-provenance.sigstore.json` belgesinin Sigstore imzasını paketteki güven köküyle denetler. İzin verilen imzacı bu deponun `.github/workflows/windows.yml` iş akışıdır. Kaynak dalın `main` veya ilgili sürüm etiketi olması gerekir. İmzalı ZIP özeti ve sürüm numarası eşleşmelidir. 1.1.0'dan geçişte ilk indirme eski istemcinin kontrolleriyle yapılır, 1.2.0 yardımcısı kurulumu değiştirmeden önce imzayı da denetler. Sigstore imzası Windows Authenticode imzasından bağımsızdır. Windows imzası için ilgili sürümün imzalama sonucunu kontrol edin. Özet eksikse, sürüm eskiyse veya doğrulama başarısızsa kurulum yapılmaz.
 
 ## Yedek ve geri dönüş
 
 Kurulum yalnızca KickYT.exe ve _internal program klasörünü değiştirir. Kişisel dosyaları bu iki konumun dışında tutun. Kayıt yolu _internal altındaysa işlem reddedilir. Ayarlar, YouTube oturumu, SQLite kayıtları ve medya dosyaları taşınmaz. Önceki program .kickyt-backup- ile başlayan ayrı bir klasörde saklanır. Güncellenen program açılış kontrolünü geçemezse önceki sürüm geri yüklenir.
+
+1.2.0 güncelleme yardımcısı programı değiştirmeden önce işçi kilidi altında var olan `config.json`, `youtube-wait.json`, bölüm sayacı, güncelleme tercih dosyaları ve SQLite görev kuyruğunun doğrulanmış kopyasını `.kickyt-data-` ile başlayan ayrı bir klasöre kaydeder. Bu klasörün `snapshot.json` dosyasında kaynak sürüm ve dosya özetleri bulunur. Yedekleme başarısızsa kurulum durur. Medya, Google yetki dosyası ve istemci anahtarı bu kopyaya dahil edilmez. Görev verileri özel bilgiler içerebilir. Yedeği paylaşmayın ve daha yeni yükleme kayıtlarını kaybetmemek için eski kuyruğu çalışan uygulamanın üzerine kopyalamayın. Eski program yedeklerini temizleme işlemi veri kopyalarını silmez.
 
 ### Yarım kalan kurulumu kurtarma
 

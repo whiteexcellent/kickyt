@@ -1,4 +1,26 @@
 <section class="wide">
+  <style>
+    #meterJobs progress{display:block;width:100%;height:9px;margin:5px 0 12px;accent-color:var(--green)}
+    #trafficRows{display:grid;gap:5px;margin-top:12px;max-height:285px;overflow:auto}
+    #trafficRows>div{display:grid;grid-template-columns:6.5em minmax(45px,1fr) minmax(128px,auto);gap:8px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}
+    #trafficRows i{height:9px;border-radius:4px;background:var(--line);display:flex;overflow:hidden}
+    #trafficRows b{height:100%;background:var(--green)}
+    #trafficRows b+b{background:#60b6ff}
+    #meterJobs p{overflow-wrap:anywhere}
+  </style>
+  <div class="line"><h2>Aktarım ve sistem</h2><label><input id="ecoSwitch" type="checkbox" disabled>Ekonomik mod</label></div>
+  <div id="machineUsage" class="hint"></div>
+  <p class="hint">Ekonomik mod eşzamanlı indirmeleri sınırlar, ölçüm sıklığını azaltır ve Windows'ta yeni birleştirme işlemlerinin önceliğini düşürür.</p>
+  <div id="meterJobs"></div>
+  <p id="meterNotice" role="status" class="hint"></p>
+  <details id="trafficBox">
+    <summary>Kullanılan veri</summary>
+    <div class="actions"><button type="button" id="trafficPeriod">Aylık göster</button><span class="hint"><span style="color:var(--green)">↓ İndirilen</span> · <span style="color:#60b6ff">↑ Yüklenen</span></span></div>
+    <p class="hint">Son 30 gün veya son 12 aktif ay. Yalnızca aktarılan VOD parçaları ve onaylanan video baytları ölçülür. Ağ ek yükü ve canlı kayıt dahil değildir.</p>
+    <div id="trafficRows"></div>
+  </details>
+</section>
+<section class="wide">
   <details id="recordsPanel">
     <summary>Görev geçmişi ve onarım</summary>
     <p class="hint">Süreler bekleme ve kesintileri de kapsar. Onarım için izlemeyi durdurun. Yeniden denemek, kaydı ve onaylanmış yüklemeleri korur. Devam etmek için izlemeyi başlatın.</p>
@@ -19,7 +41,7 @@
   const states={queued:"Kuyruk",download:"İndirme",recording:"Kayıt",ended:"MP4 hazırlama",
     merged:"Yükleme",backup:"Yedek",verifying:"Doğrulama",cleanup:"Temizlik",needs_review:"İnceleme",
     done:"Tamamlandı",empty:"Boş"};
-  const events={retry:"Yeniden deneme",receipt:"Yükleme kaydı",disk:"Alan bekleniyor",error:"Hata"};
+  const events={priority:"Öncelik değişti",retry:"Yeniden deneme",receipt:"Yükleme kaydı",disk:"Alan bekleniyor",error:"Hata"};
   const label=state=>states[state]||state;
   const time=t=>new Date(t*1000).toLocaleString("tr-TR");
   const format=n=>n.toLocaleString("tr-TR",{maximumFractionDigits:2});
@@ -38,6 +60,67 @@
     if(!res.ok)throw Error(value.error||"İşlem başarısız.");
     return value;
   }
+  const stages={download:"VOD indirme",upload:"YouTube yükleme",merge:"Birleştirme",decode:"Parça doğrulama"};
+  let latest=null, monthly=false, pendingEco=false;
+  const readable=n=>n>=1e9?format(n/1e9)+" GB":size(n);
+  function graph(){
+    if(!latest||!el("trafficBox").open)return;
+    const rows=monthly?latest.months:latest.days;
+    const max=Math.max(1,...rows.map(([,a,b])=>a+b));
+    el("trafficPeriod").textContent=monthly?"Günlük göster":"Aylık göster";
+    el("trafficRows").replaceChildren(...rows.slice().reverse().map(([day,a,b])=>{
+      const row=node("div",""),bar=node("i","");
+      for(const val of [a,b]){
+        const block=node("b","");block.style.width=String(100*val/max)+"%";bar.append(block);
+      }
+      row.append(node("span",day),bar,node("span","↓ "+readable(a)+" · ↑ "+readable(b)));
+      return row;
+    }));
+    if(!rows.length)el("trafficRows").append(node("p","Henüz ölçüm yok.","hint"));
+  }
+  el("trafficBox").ontoggle=graph;
+  el("trafficPeriod").onclick=()=>{monthly=!monthly;graph()};
+  const sw=el("ecoSwitch");
+  sw.onchange=async()=>{
+    pendingEco=true;sw.disabled=true;
+    try{await send("task-eco",{enabled:sw.checked})}
+    catch(e){sw.checked=!sw.checked;el("meterNotice").textContent=e.message}
+    finally{pendingEco=false;sw.disabled=false}
+  };
+  function jobMeter(j){
+    const box=node("div","");
+    const text=[j.job,stages[j.stage],"%" + format(j.percent)];
+    if(j.size!=null)text.push(readable(j.size)+" / "+(j.stage==="download"?"≈ ":"")+readable(j.total));
+    if(j.speed!=null)text.push(size(j.speed)+"/sn");
+    text.push(j.eta!=null?"Kalan ≈ "+span(j.eta):"Süre hesaplanıyor");
+    const meter=node("progress","");
+    meter.max=100;meter.value=j.percent;meter.setAttribute("aria-label",text.join(" · "));
+    box.append(node("p",text.join(" · "),"hint"),meter);
+    return box;
+  }
+  async function monitor(){
+    const initial=sw.checked;
+    try{
+      if(!document.hidden){
+        latest=await send("task-metrics",{});
+        if(!pendingEco&&initial===sw.checked){sw.checked=latest.eco;sw.disabled=false}
+        el("machineUsage").textContent=["cpu","ram","gpu"].map(k=>k.toUpperCase()+" "+(latest[k]==null?"—":"%"+format(latest[k]))).join("   ·   ");
+        el("meterJobs").replaceChildren(...latest.live.map(jobMeter));
+        el("meterNotice").textContent=latest.unavailable?"Ölçüm verisi okunamadı. Aktarımlar etkilenmez.":"";
+        graph();
+      }
+    }catch(e){el("meterNotice").textContent="Ölçüm şu anda kullanılamıyor."}
+    finally{setTimeout(monitor,document.hidden||sw.checked?12000:3500)}
+  }
+  monitor();
+  async function prioritize(t,button){
+    button.disabled=true;
+    try{
+      await send("task-priority",{key:t.key,revision:t.revision,enabled:!t.priority});
+      await load(page);
+      info.textContent="Kanalın indirme sırası güncellendi. Etkin aktarım sürer.";
+    }catch(e){info.textContent=e.message;button.disabled=false}
+  }
   async function retry(t,button){
     button.disabled=true;
     try{
@@ -48,7 +131,7 @@
   }
   function row(t){
     const x=node("details","");
-    const title=[t.channel,t.title,label(t.state)].filter(Boolean).join(" · ");
+    const title=[t.priority&&t.state==="queued"?"Öncelikli":"",t.channel,t.title,label(t.state)].filter(Boolean).join(" · ");
     x.append(node("summary",title));
     const summary=[t.start?time(t.start):"Eski görev","Toplam "+span(t.elapsed)];
     if(t.raw_bytes)summary.push("Ham kayıt "+size(t.raw_bytes));
@@ -56,6 +139,11 @@
     if(t.waiting_bytes)summary.push("Gerekli alan "+size(t.waiting_bytes));
     x.append(node("p",summary.join(" · "),"hint"));
     x.append(node("p",Object.entries(t.seconds).map(([k,v])=>label(k)+" "+span(v)).join(" · "),"hint"));
+    if(t.advice)x.append(node("p",t.advice,"hint"));
+    if(t.state==="queued"){
+      const button=node("button",t.priority?"Önceliği kaldır":"Kanal sırasının başına al");button.type="button";
+      button.onclick=()=>prioritize(t,button);x.append(button);
+    }
     if(t.retry){
       const button=node("button","Kaydı koruyarak yeniden dene");button.type="button";
       button.onclick=()=>retry(t,button);x.append(button);

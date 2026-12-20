@@ -10,12 +10,15 @@ _MIB = 1024 * 1024
 _QUANTUM = _MIB // 4  # YouTube resumable upload alignment
 _MAX_CHUNK = 8 * _MIB
 _PAUSE = ".downloads-paused"
+_UPLOAD_PAUSE = ".uploads-paused"
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 1
 log = logging.getLogger("kickyt")
 
 
 def validate(cfg):
+    if type(cfg.get("max_downloads", 1)) is not int or not 1 <= cfg.get("max_downloads", 1) <= 4:
+        raise ValueError("Eşzamanlı indirme sayısı 1 ile 4 arasında olmalı.")
     for key in ("download_mbps", "upload_mbps"):
         value = cfg.get(key, 0)
         if type(value) not in (float, int) or not (value == 0 or 0.25 <= value <= 10000):
@@ -29,18 +32,26 @@ def _rate(cfg, key):
     return int(cfg.get(key, 0) * 125000)
 
 
-def paused(root):
+def upload_paused(root):
+    return paused(root, _UPLOAD_PAUSE)
+
+
+def set_upload_paused(root, enabled):
+    set_paused(root, enabled, _UPLOAD_PAUSE)
+
+
+def paused(root, marker_name=_PAUSE):
     try:
-        (root / _PAUSE).lstat()
+        (root / marker_name).lstat()
         return True
     except FileNotFoundError:
         return False
 
 
-def set_paused(root, enabled):
+def set_paused(root, enabled, marker_name=_PAUSE):
     if type(enabled) is not bool:
         raise ValueError("Duraklatma tercihi geçersiz.")
-    marker = root / _PAUSE
+    marker = root / marker_name
     if enabled:
         root.mkdir(parents=True, exist_ok=True)
         try:

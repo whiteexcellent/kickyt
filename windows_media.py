@@ -63,7 +63,31 @@ def install(archive, target):
         stage.rename(target)
 
 
+def trim_discovery(runtime):
+    """The bundled API client only uses the static YouTube v3 discovery document."""
+    folder = runtime / "googleapiclient/discovery_cache/documents"
+    if not (folder / "youtube.v3.json").is_file():
+        raise ValueError("YouTube API tanımı pakette yok.")
+    removed = 0
+    for doc in folder.glob("*.json"):
+        if doc.name != "youtube.v3.json":
+            removed += doc.stat().st_size
+            doc.unlink()
+    print(f"Removed {removed} bytes of unused Google API discovery schemas.")
+
+
+def install_trust(runtime):
+    # A plain filename also works with Windows tools that expand %VAR% paths.
+    from importlib.resources import files
+    root = files("sigstore._store").joinpath("https%3A%2F%2Ftuf-repo-cdn.sigstore.dev", "trusted_root.json")
+    with (runtime / "sigstore-production.json").open("xb") as dst:
+        dst.write(root.read_bytes())
+
+
 def main():
+    runtime = Path("dist/KickYT/_internal")
+    trim_discovery(runtime)
+    install_trust(runtime)
     target = Path("dist/KickYT/_internal/tools")
     cached = os.getenv("KICKYT_FFMPEG_ZIP")
     if cached:

@@ -46,7 +46,8 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(kickyt.bound_config(dict(self.cfg, privacy="public"), meta)["privacy"], "unlisted")
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg gerekli")
-    def test_restart_to_verified_cleanup(self):
+    @patch.object(kickyt, "account_id", return_value="owner")
+    def test_restart_to_verified_cleanup(self, account):
         cfg = self.profiles[0]
         d = kickyt.queue_vod(self.root, self.source, cfg=cfg)
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=60",
@@ -55,10 +56,13 @@ class Pipeline(unittest.TestCase):
                         str(self.root / "list.m3u8")], check=True)
         def local(url):
             return (self.root / url.split("/")[-1]).read_bytes(), url
-        with patch.object(media, "_get", local), patch.object(kickyt, "download_size", return_value=1), \
+        client = Mock()
+        client().channels().list().execute.return_value = {
+            "items": [{"id": "owner", "status": {"longUploadsStatus": "allowed"}}]}
+        with patch.object(kickyt, "youtube_client", client), \
+                patch.object(media, "_get", local), patch.object(kickyt, "download_size", return_value=1), \
                 patch.object(kickyt, "kick_json", return_value={"data": {"recording_url": "https://test/list.m3u8"}}):
             kickyt.download(d, cfg)
-        client = Mock()
         response = client().videos().list().execute
         response.return_value = {"items": []}
         with patch.object(kickyt, "BASE", self.root), patch.object(kickyt, "youtube_client", client), \
@@ -71,7 +75,7 @@ class Pipeline(unittest.TestCase):
             meta = kickyt.read_meta(d)
             meta["verify_after"] = 0
             kickyt.write_meta(d, meta)
-            response.return_value = {"items": [{"id": "remote", "status": {"uploadStatus": "processed"},
+            response.return_value = {"items": [{"id": "remote", "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": "processed"},
                                                  "processingDetails": {"processingStatus": "succeeded"}}]}
             kickyt.upload_cycle(self.profiles, self.root)
             self.assertEqual(kickyt.read_meta(d)["state"], "done")

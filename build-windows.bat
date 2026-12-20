@@ -19,7 +19,7 @@ if not exist "%PY%" (
 if errorlevel 1 exit /b 1
 "%PY%" windows_smoke.py prerequisites
 if errorlevel 1 exit /b 1
-"%PY%" -m pip install -r requirements.txt "pyinstaller>=6.10,<7"
+"%PY%" -m pip install -r requirements.txt "pyinstaller>=6.10,<7" "sigstore==4.6.0"
 if errorlevel 1 exit /b 1
 "%PY%" -m pip check
 if errorlevel 1 exit /b 1
@@ -27,6 +27,7 @@ if errorlevel 1 exit /b 1
  --runtime-hook windows_media_hook.py --add-data "task_tools.html;." ^
  --add-data "panel.html;." --add-data "p2.html;." --add-data "overlay.html;." ^
  --collect-all streamlink --collect-all streamlink_cli --collect-all curl_cffi ^
+ --hidden-import sigstore._store --collect-submodules sigstore_models ^
  --collect-data googleapiclient --copy-metadata streamlink --hidden-import pystray._win32 ^
  --hidden-import PIL.JpegImagePlugin --hidden-import PIL.PngImagePlugin ui.py
 if errorlevel 1 exit /b 1

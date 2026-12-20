@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 log = logging.getLogger("kickyt")
 PROFILE_KEYS = frozenset({
-    "capture_chat", "video_encoder", "original_names", "download_mbps", "upload_mbps", "adaptive_network",
+    "playlist_id", "capture_chat", "video_encoder", "original_names", "download_mbps", "upload_mbps", "adaptive_network",
     "title", "description", "privacy", "thumbnail", "quality", "mode", "keep_files",
     "backup_dir", "schedule", "manual_vods", "archive_pages", "min_free_gb",
     "max_storage_gb", "grace_minutes", "part_hours", "tags", "category_id",
@@ -58,6 +58,11 @@ def _gb(cfg, name, default):
 
 
 def _validate(cfg):
+    playlist = cfg.get("playlist_id", "")
+    if not isinstance(playlist, str) or (playlist and not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", playlist)):
+        raise ValueError("YouTube oynatma listesi kimliği geçersiz.")
+    if type(cfg.get("max_downloads", 1)) is not int or not 1 <= cfg.get("max_downloads", 1) <= 4:
+        raise ValueError("Eş zamanlı indirme sayısı 1 ile 4 arasında olmalı.")
     import transfer
     transfer.validate(cfg)
     for key in ("capture_chat", "original_names", "adaptive_network"):

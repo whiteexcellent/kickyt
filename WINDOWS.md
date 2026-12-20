@@ -16,6 +16,12 @@ $expected = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Paket özeti uyuşmuyor.' }
 ```
 
+1.2.0 ile birlikte sürüm sayfasında `KickYT-provenance.sigstore.json` dosyası da yer alır. Yayımlamadan önce GitHub Actions, Sigstore imzasının bu deponun Windows iş akışından geldiğini ve imzalı sürüm numarası ile iki paket özetinin uyuştuğunu doğrular. GitHub CLI kuruluysa kurulum dosyasını çalıştırmadan önce şu komutla da kaynağını denetleyebilirsiniz.
+
+```powershell
+gh attestation verify KickYT-Setup-x64.exe --repo whiteexcellent/kickyt --signer-workflow whiteexcellent/kickyt/.github/workflows/windows.yml
+```
+
 İç arşivdeki **KickYT klasörünün tamamını** yazabildiğiniz boş ve kalıcı bir konuma çıkarın. `KickYT.exe` ve `_internal` birlikte çalışır. Bilgisayarınızda Python veya ayrı bir FFmpeg kurulumu gerekmez. Sohbet yazdırmak için libass ve libx264 içeren sürüm paketlenir. Google girişi bir tarayıcı açar.
 
 `KickYT.exe` dosyasını açın. Panel yerel bilgisayardan erişilebilir. Ayarlar, kayıtlar ve yetkilendirme dosyaları uygulama klasörüne kaydedilir. Kullanılmış bir uygulama klasörünü paylaşmayın.
@@ -29,7 +35,7 @@ if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Paket öz
 
 ## GitHub Actions
 
-`main` dalına her gönderim, `v` ile başlayan etiketler ve elle başlatılan çalışmalar Windows üzerinde derlemeyi ve birim testlerini çalıştırır. Başarılı paketin saklama süresi 14 gündür. Kararlı sürüm için `version.py` içindeki VERSION değeriyle eşleşen yeni bir `vX.Y.Z` etiketi GitHub’a gönderilmelidir. Etiket denetimi, derleme ve testler geçince ayrı yayınlama işi SHA-256 değerini kontrol eder ve GitHub Release oluşturur. Bu sürüme özel olarak tam mesajı `Release v1.1.0` olan ana dal gönderimi de 1.1.0 yayınını başlatır. Diğer ana dal güncellemeleri otomatik olarak yayımlanmaz. Kurum politikaları GitHub Actions kullanımına ve sürüm oluşturma yetkisine izin vermelidir.
+`main` dalına her gönderim, `v` ile başlayan etiketler ve elle başlatılan çalışmalar Windows üzerinde derlemeyi ve birim testlerini çalıştırır. Yalnızca yayımlanan sürümü denetleyen `Verify published KickYT update` mesajlı işlem derlemeyi atlar. Başarılı paketin saklama süresi 14 gündür. Kararlı sürüm için `version.py` içindeki VERSION değeriyle eşleşen yeni bir `vX.Y.Z` etiketi GitHub’a gönderilmelidir. Etiket denetimi, derleme ve testler geçince ayrı yayınlama işi SHA-256 değerini kontrol eder ve GitHub Release oluşturur. Bu sürüme özel olarak tam mesajı `Release v1.2.0` olan ana dal gönderimi de 1.2.0 yayınını başlatır. Diğer ana dal güncellemeleri otomatik olarak yayımlanmaz. Kurum politikaları GitHub Actions kullanımına ve sürüm oluşturma yetkisine izin vermelidir.
 
 ## Paket içindeki medya araçları
 

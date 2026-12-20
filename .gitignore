@@ -42,3 +42,12 @@ KickYT.spec
 .downloads-paused
 .kickyt-update.pending
 .resume-monitor-after-update
+
+*.log.[0-9]*
+*.out.[0-9]*
+.uploads-paused
+
+.kickyt-data-*/
+.kickyt-snapshot-*/
+
+youtube-wait.tmp

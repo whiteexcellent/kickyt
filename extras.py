@@ -55,13 +55,9 @@ def channels(cfg):
     primary = cfg["channel"]
     profiles = [channel_config(cfg, primary)]
     names = additional_channels(primary, cfg.get("channels", []))
-    if names and profiles[0].get("mode", "vod") != "vod":
-        raise ValueError("Canlı kayıt tek kanallıdır. Ek kanalları kaldırın veya ana kanalı VOD yapın.")
+    # A change to the primary channel must never silently enable recording elsewhere.
     for name in names:
-        profile = channel_config(cfg, name)
-        if profile.get("mode", "vod") != "vod":
-            raise ValueError(f"Ek kanal {name} için VOD yöntemi gerekli.")
-        profiles.append(profile)
+        profiles.append(channel_config(dict(cfg, mode="vod"), name))
     return profiles
 
 
@@ -138,10 +134,10 @@ def _encode(command, folder, cfg):
                 process.wait()
 
 
-def export_clip(source, start, end, mute=False, cfg=None):
+def export_clip(source, start, end, mute=False, cfg=None, *, normalize=False):
     """Re-encode selected frame range, never change the source or upload manifest."""
     source = Path(source)
-    if type(mute) is not bool:
+    if type(mute) is not bool or type(normalize) is not bool or (mute and normalize):
         raise ValueError("Ses seçimi geçersiz.")
     if not all(type(x) in (float, int) and math.isfinite(x) for x in (start, end)) or not 0 <= start < end:
         raise ValueError("Başlangıç ve bitiş saniyelerini kontrol edin.")
@@ -158,9 +154,13 @@ def export_clip(source, start, end, mute=False, cfg=None):
         with tempfile.TemporaryDirectory(prefix=".clip-", dir=source.parent) as temp:
             video = Path(temp) / "output.mp4"
             audio = ["-an"] if mute else ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "192k"]
+            if normalize:
+                # Constrain loudnorm to the selection, never sample outside the clip.
+                audio = ["-map", "0:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                         "-ar", "48000", "-c:a", "aac", "-b:a", "192k"]
             encode_video(cfg, video, lambda codec: _encode([
                 "ffmpeg", "-nostdin", "-v", "error", "-n", "-ss", f"{start:.6f}",
-                "-i", str(source), "-t", f"{end - start:.6f}", "-map", "0:v:0",
+                "-t", f"{end - start:.6f}", "-i", str(source), "-map", "0:v:0",
                 *codec,
                 *audio, "-movflags", "+faststart", str(video),
             ], source.parent, cfg))
@@ -168,7 +168,7 @@ def export_clip(source, start, end, mute=False, cfg=None):
                 raise RuntimeError("Klip süresi doğrulanamadı.")
             require_space(source.parent, 0, cfg)
             # The upload queue only considers video_*.mp4.
-            output = source.with_name(f"klip_{source.stem}_{Path(temp).name[6:]}.mp4")
+            output = source.with_name(f"klip_{source.stem[:90]}_{Path(temp).name[6:]}.mp4")
             video.rename(output)
             return output
     finally:

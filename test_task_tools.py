@@ -20,12 +20,12 @@ class TaskTools(unittest.TestCase):
         self.d = self.root / "vod_1"
         self.d.mkdir()
         self.cfg = dict(kickyt.DEFAULTS, channel="demo", min_free_gb=0, thumbnail="", keep_files=True)
-        self.meta = dict(state="merged", selected_channel="demo", selected_privacy="private",
+        self.meta = dict(state="merged", selected_channel="demo", selected_privacy="private", youtube_account="owner",
                          title="Gece Yayını / 2:00?", date="12.12.2026", episode=4, uploaded={},
                          settings={"original_names": True}, duration=70)
         self.client = Mock()
         self.client().videos().list().execute.return_value = {
-            "items": [{"id": vid, "status": {"uploadStatus": "processed"},
+            "items": [{"id": vid, "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": "processed"},
                        "processingDetails": {"processingStatus": "succeeded"}} for vid in ("A", "B")]
         }
 

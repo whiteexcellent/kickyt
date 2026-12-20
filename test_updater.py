@@ -114,7 +114,7 @@ class Updates(unittest.TestCase):
         args = ["KickYT.exe", "--apply-update", "42", self.old, self.release.digest]
         with patch.object(u, "_supported", return_value=True), patch.object(u, "BASE", candidate), \
                 patch.object(u.sys, "argv", args), patch.object(u, "_wait", return_value=True), \
-                patch.object(u, "_open") as latest, \
+                patch.object(u, "_authenticate") as verify_signature, patch.object(u, "_open") as latest, \
                 patch.object(u, "_run", return_value=self.old.encode()), \
                 patch.object(u, "_smoke"), patch.object(u, "_restart") as restart:
             response = latest.return_value.__enter__.return_value
@@ -130,6 +130,7 @@ class Updates(unittest.TestCase):
             self.assertEqual(u.apply_pending(), 0)
             restart.assert_called_once_with(self.base)
             latest.assert_called_with(u.API)
+            verify_signature.assert_called_once_with(self.release)
         self.assertEqual(self.exe.read_bytes(), b"new")
         self.assertEqual(self.panel.read_bytes(), b"new panel")
         self.assertEqual((self.userdata / "recording.mp4").read_bytes(), b"preserve")

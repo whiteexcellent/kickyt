@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 
+import queue_backup
+
 log = logging.getLogger("kickyt")
 _writes = threading.RLock()
 DATABASE = "kickyt.sqlite3"
@@ -43,6 +45,7 @@ def worker_lock(root):
 def _db(root):
     with closing(sqlite3.connect(root / DATABASE, timeout=15)) as con:
         con.execute("PRAGMA synchronous=FULL")
+        con.execute("PRAGMA secure_delete=ON")
         con.execute("""CREATE TABLE IF NOT EXISTS jobs(
             folder TEXT PRIMARY KEY, state TEXT NOT NULL, revision INTEGER NOT NULL,
             payload TEXT NOT NULL, source TEXT UNIQUE)""")
@@ -89,7 +92,7 @@ def snapshot(root, states=(), *, reverse=False, skip_history=False):
         # Before the first worker migrates a legacy installation, allow read-only preview.
         rows = []
         for file in sorted(root.glob("*/meta.json"), reverse=reverse):
-            if file.is_symlink() or file.parent.is_symlink():
+            if file.is_symlink() or file.parent.is_symlink() or file.parent.is_junction():
                 continue
             try:
                 rows.append((file.parent.name, file.read_text(encoding="utf-8")))
@@ -98,7 +101,7 @@ def snapshot(root, states=(), *, reverse=False, skip_history=False):
     result = []
     for name, payload in rows:
         d = root / name
-        if not name or name in (".", "..") or d.parent != root or d.is_symlink():
+        if not name or name in (".", "..") or d.parent != root or d.is_symlink() or d.is_junction():
             continue
         try:
             meta = json.loads(payload)
@@ -119,6 +122,21 @@ def read_meta(d):
     return json.loads((d / "meta.json").read_text(encoding="utf-8"))
 
 
+def backup_queue(root):
+    with _writes:
+        return queue_backup.save(root, DATABASE, protect=_protect_sessions)
+
+
+def _protect_sessions(meta):
+    if meta.get("sessions"):
+        import local_vault
+        for key, session in meta["sessions"].items():
+            if isinstance(session, str):
+                meta["sessions"][key] = local_vault.protect(session)
+            elif isinstance(session, dict) and session.get("uri"):
+                session["uri"] = local_vault.protect(session["uri"])
+
+
 def write_meta(d, meta):
     # Compare-and-swap protects a completed receipt from stale UI/worker writes.
     with _writes:
@@ -130,6 +148,7 @@ def write_meta(d, meta):
             rev = (row[0] if row else 0) + 1
             import task_tools
             task_tools.record(con, d, meta, rev, json.loads(row[1]) if row else {})
+            _protect_sessions(meta)
             payload = json.dumps(dict(meta, _revision=rev), ensure_ascii=False, indent=2)
             source = None
             if meta.get("channel_id") is not None and meta.get("id") is not None:
@@ -140,23 +159,42 @@ def write_meta(d, meta):
                         (d.name, meta["state"], rev, payload, source))
         meta["_revision"] = rev
         _mirror(d, payload)
+        prior = json.loads(row[1]) if row else {}
+        checkpoint = (prior.get("in_flight") != meta.get("in_flight")
+                      or prior.get("uploaded", {}) != meta.get("uploaded", {})
+                      or prior.get("state") != meta["state"] and meta["state"] in ("done", "cleanup"))
+        try:
+            queue_backup.save(d.parent, DATABASE, force=checkpoint, protect=_protect_sessions)
+        except (OSError, ValueError, sqlite3.DatabaseError):
+            log.warning("Kuyruk yedeği güncellenemedi. Disk alanını ve kuyruk bütünlüğünü kontrol edin.")
 
 
 def recover(root):
     """Import legacy jobs, restore missing mirrors and retain completed tombstones."""
     with _writes:
+        restore_flag = root / ".queue-restored"
+        restoring = queue_backup.ensure(root, DATABASE) or restore_flag.exists()
         with _db(root) as con:
             rows = dict(con.execute("SELECT folder,payload FROM jobs"))
         for name, payload in rows.items():
             d = root / name
-            if name in ("", ".", "..") or d.parent != root or d.is_symlink():
+            if name in ("", ".", "..") or d.parent != root or d.is_symlink() or d.is_junction():
                 raise RuntimeError("Güvensiz görev klasörü.")
             d.mkdir(exist_ok=True)
             path = d / "meta.json"
+            if restoring and path.is_file() and not path.is_symlink() and path.read_bytes() != payload.encode():
+                path.rename(d / f"meta.before-restore-{time.time_ns()}.json")
+            m = json.loads(payload)
+            if m.get("sessions"):
+                _protect_sessions(m)
+                if m != json.loads(payload):
+                    write_meta(d, m)
+                    continue
             if not path.is_file() or path.read_bytes() != payload.encode():
                 _mirror(d, payload)
         for file in root.glob("*/meta.json"):
-            if file.parent.name not in rows and not file.parent.is_symlink():
+            if (file.parent.name not in rows and not file.parent.is_symlink()
+                    and not file.parent.is_junction() and not file.is_symlink()):
                 try:
                     meta = json.loads(file.read_text(encoding="utf-8"))
                     if not isinstance(meta, dict) or not isinstance(meta.get("state"), str):
@@ -165,7 +203,16 @@ def recover(root):
                     file.rename(file.with_name(f"meta.invalid-{time.time_ns()}"))
                     meta = dict(state="needs_review", title=file.parent.name, uploaded={},
                                 error="Eski görev kaydı bozuk. Yerel dosyaları kontrol edin.")
+                if restoring:
+                    if file.exists():
+                        shutil.copyfile(file, file.with_name(f"meta.before-restore-{time.time_ns()}.json"))
+                    meta.update(state="needs_review", review_phase="restored",
+                                error="Yedekte olmayan kayıt bulundu. Studio ve dosyaları kontrol edin.")
                 write_meta(file.parent, meta)
+        if restoring:
+            restore_flag.unlink(missing_ok=True)
+        if rows:
+            backup_queue(root)
 
 
 def _review(d, meta, reason):
@@ -251,14 +298,18 @@ def _verify(d, meta, client):
     receipts = meta["uploaded"]
     confirmed = meta.setdefault("verified", {})
     for name, vid in receipts.items():
-        if confirmed.get(name) == vid:
-            continue
-        result = client().videos().list(part="status,processingDetails", id=vid).execute()
+        if not meta.get("youtube_account") or meta.get("selected_privacy") not in ("private", "unlisted", "public"):
+            return _review(d, meta, "Beklenen YouTube kanalı veya gizlilik bilgisi eksik.")
+        result = client().videos().list(part="snippet,status,processingDetails", id=vid,
+                                        fields="items(id,snippet/channelId,status,processingDetails/processingStatus)").execute()
         item = next((x for x in result.get("items", []) if x.get("id") == vid), {})
         status = item.get("status", {}).get("uploadStatus")
         processing = item.get("processingDetails", {}).get("processingStatus")
         if status in ("deleted", "failed", "rejected") or processing in ("failed", "terminated"):
             return _review(d, meta, f"YouTube işleme hatası: {vid} ({status}, {processing})")
+        if item and (item.get("snippet", {}).get("channelId") != meta["youtube_account"]
+                     or item.get("status", {}).get("privacyStatus") != meta["selected_privacy"]):
+            return _review(d, meta, f"YouTube kanalı veya gizlilik ayarı farklı: {vid}. Dosyalar korunuyor.")
         if status != "processed" or processing != "succeeded":
             start = meta.setdefault("verification_started", time.time())
             if time.time() - start > 48 * 3600:
@@ -266,12 +317,21 @@ def _verify(d, meta, client):
             meta["verify_after"] = time.time() + 120
             write_meta(d, meta)
             return False
-        confirmed[name] = vid
-        write_meta(d, meta)
+        if confirmed.get(name) != vid:
+            confirmed[name] = vid
+            write_meta(d, meta)
     return True
 
 
-def _cleanup(d, meta):
+def _stamp(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _cleanup(d, meta, client):
     if (not _valid_ledger(meta) or meta["uploaded"] != meta.get("verified")
             or not isinstance(meta.get("retain_local"), bool)
             or not isinstance(meta.get("backup_target"), str)):
@@ -280,13 +340,16 @@ def _cleanup(d, meta):
     expected.update(meta["raw_inputs"])
     if expected != meta.get("cleanup_plan"):
         return _review(d, meta, "Temizlik listesi kaynak kayıtlarıyla uyuşmuyor.")
+    checks = {}
     for name, digest in expected.items():
         path = d / name
-        if path.is_symlink() or (path.exists() and _hash(path) != digest):
+        checks[path] = _stamp(path)
+        if path.is_symlink() or (checks[path] is not None and _hash(path) != digest):
             return _review(d, meta, f"Temizlikten önce dosya değişti: {name}")
     if meta["backup_target"]:
         target = Path(meta["backup_target"])
         try:
+            checks.update((copy, _stamp(copy)) for _, _, copy in _backup_files(meta, target))
             if (not target.is_absolute() or not target.is_dir() or target.resolve() == d.resolve()
                     or any(_hash(copy) != digest for _, digest, copy in _backup_files(meta, target))):
                 return _review(d, meta, "Yedek artık doğrulanamıyor. Yerel dosyalar korundu.")
@@ -298,8 +361,16 @@ def _cleanup(d, meta):
             task_tools.publish_retained(d, meta)
         except (ValueError, RuntimeError, OSError):
             return _review(d, meta, "MP4 adı veya içeriği doğrulanamadı. Dosyalar korundu.")
+    # Local hashes and backup validation can take hours. Never trust a cached
+    # video status after that interval, including after a process restart.
+    if not _verify(d, meta, client):
+        return
+    if (d.is_symlink() or d.is_junction() or
+            any(_stamp(path) != stamp for path, stamp in checks.items())):
+        return _review(d, meta, "Doğrulama sırasında dosya veya yedek değişti. Temizlik durduruldu.")
     for name in expected:
-        (d / name).unlink(missing_ok=True)
+        if checks[d / name] is not None:
+            (d / name).unlink()
     for name in (".merge.json", ".hls.jsonl"):
         (d / name).unlink(missing_ok=True)
     stage = d / ".remux"
@@ -317,21 +388,27 @@ def process(d, cfg, client=None):
     meta = read_meta(d)
     if meta["state"] not in ACTIVE or meta.get("verify_after", 0) > time.time():
         return
-    if d.is_symlink():
+    if d.is_symlink() or d.is_junction():
         raise RuntimeError("Geçersiz kayıt klasörü.")
     cfg = dict(cfg, channel=meta.get("selected_channel", cfg["channel"]),
                privacy=meta.get("selected_privacy", cfg["privacy"]), _durable_upload=True)
     if meta["state"] == "ended":
-        if not kickyt.merge(d, cfg["part_hours"]):
+        import media
+        try:
+            merged = kickyt.merge(d, cfg["part_hours"])
+        except media.LiveGapError as exc:
+            return _review(d, meta, str(exc))
+        if not merged:
             return _review(d, meta, "Birleştirme için ham kayıt bulunamadı.")
         meta["state"] = "merged"
         write_meta(d, meta)
     uploaded = meta.setdefault("uploaded", {})
     if meta["state"] == "cleanup":
-        return _cleanup(d, meta)
-    videos = sorted(d.glob("video_*.mp4"))
+        return _cleanup(d, meta, client)
+    videos = list(d.glob("video_*.mp4"))
     if not videos or not all(re.fullmatch(r"video_\d+\.mp4", v.name) for v in videos):
         return _review(d, meta, "Beklenen MP4 dosyaları bulunamadı.")
+    videos.sort(key=lambda p: int(p.stem.split("_")[1]))
     fresh = "manifest" not in meta
     if fresh:
         # Legacy video IDs are evidence of transfer but lack a bound local hash.
@@ -361,14 +438,23 @@ def process(d, cfg, client=None):
             session = sessions.get(name)
             if meta.get("in_flight") and (meta["in_flight"] != name or not session):
                 return _review(d, meta, "Yükleme sonucu belirsiz. Önce YouTube Studio'yu kontrol edin.")
+            if session is not None and not isinstance(session, dict):
+                return _review(d, meta, "Eski yükleme oturumu doğrulanamadı.")
             if (not fresh and _hash(video) != manifest[name]) or (session and (
                     not session.get("uri") or session.get("size") != video.stat().st_size)):
                 return _review(d, meta, "Dosya veya yükleme oturumu değişti.")
             suffix = f" (Kısım {i}/{len(videos)})" if len(videos) > 1 else ""
             title = kickyt.clean_title(cfg["title"].format(**values), suffix)
             description = cfg["description"].format(**values)
+            if not meta.get("youtube_account") or not meta.get("selected_privacy"):
+                return _review(d, meta, "Görev için beklenen YouTube kanalı veya gizlilik bilgisi eksik.")
+            cfg["_expected_owner"] = meta["youtube_account"]
+            if session:
+                import local_vault
+                session = dict(session, uri=local_vault.reveal(session["uri"]))
             yt = client()
             meta["in_flight"] = name
+            meta["in_flight_title"] = title
             write_meta(d, meta)
 
             def update(saved, percent):
@@ -381,6 +467,12 @@ def process(d, cfg, client=None):
                 vid = kickyt.upload_file(yt, video, title, cfg, description,
                                          session=session, on_update=update)
             except Exception as exc:
+                if getattr(exc, "safe_rejection", False):
+                    if name not in sessions:
+                        meta.pop("in_flight", None)
+                        meta.pop("in_flight_title", None)
+                        write_meta(d, meta)
+                    raise
                 if name not in sessions or getattr(getattr(exc, "resp", None), "status", None) in (404, 410):
                     return _review(d, meta, "Yükleme sonucu belirsiz. Önce YouTube Studio'yu kontrol edin.")
                 raise
@@ -388,7 +480,7 @@ def process(d, cfg, client=None):
                 return _review(d, meta, "YouTube video kimliği doğrulanamadı.")
             uploaded[name] = vid
             sessions.pop(name, None)
-            for key in ("in_flight", "progress", "error"):
+            for key in ("in_flight", "in_flight_title", "progress", "error"):
                 meta.pop(key, None)
             write_meta(d, meta)
             log.info("Yüklendi: https://youtu.be/%s", vid)
@@ -406,8 +498,10 @@ def process(d, cfg, client=None):
     write_meta(d, meta)
     if not _verify(d, meta, client):
         return
-    if meta.get("legacy_receipts"):
-        meta.update(state="done", retained_reason="Eski yüklemenin dosya özeti yok. Yerel dosyalar korundu.")
+    if not _playlist(d, meta, client):
+        return
+    if meta.get("legacy_receipts") or meta.get("reconciled"):
+        meta.update(state="done", retained_reason="Eski veya elle eşleştirilen yükleme. Yerel dosyalar korundu.")
         meta.pop("error", None)
         write_meta(d, meta)
         return
@@ -419,4 +513,76 @@ def process(d, cfg, client=None):
         meta["retained_names"] = task_tools.retained_plan(d, meta)
     meta.update(state="cleanup", cleanup_plan=plan)
     write_meta(d, meta)
-    return _cleanup(d, meta)
+    return _cleanup(d, meta, client)
+
+
+def _playlist(d, meta, client):
+    playlist = meta.get("settings", {}).get("playlist_id")
+    if not playlist:
+        return True
+    if not isinstance(playlist, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,100}", playlist):
+        return _review(d, meta, "Geçersiz YouTube oynatma listesi kimliği.")
+    yt = client()
+    owned = yt.playlists().list(part="snippet", id=playlist, fields="items(id,snippet/channelId)").execute()
+    if not any(p.get("id") == playlist and p.get("snippet", {}).get("channelId") == meta["youtube_account"]
+               for p in owned.get("items", [])):
+        return _review(d, meta, "Oynatma listesi bağlı kanala ait değil veya erişilemiyor.")
+    for vid in meta["uploaded"].values():
+        if meta.get("playlist_added", {}).get(vid) == playlist:
+            continue
+        found = yt.playlistItems().list(part="id", playlistId=playlist, videoId=vid, maxResults=1).execute()
+        if not found.get("items"):
+            if meta.get("playlist_pending") == vid:
+                return _review(d, meta, "Listeye ekleme sonucu belirsiz. Studio'da listeyi kontrol edin.")
+            # An ambiguous write is never blindly replayed, even after a crash.
+            meta["playlist_pending"] = vid
+            write_meta(d, meta)
+            result = yt.playlistItems().insert(part="snippet", body={"snippet": {
+                "playlistId": playlist, "resourceId": {"kind": "youtube#video", "videoId": vid}
+            }}).execute()
+            if not result.get("id"):
+                return _review(d, meta, "Listeye ekleme doğrulanamadı.")
+        meta.setdefault("playlist_added", {})[vid] = playlist
+        meta.pop("playlist_pending", None)
+        write_meta(d, meta)
+    return True
+
+
+def reconcile(root, key, video_id, revision, client=None):
+    """Only accept a matching user-selected receipt. Keep all media after manual pairing."""
+    import kickyt
+    if (not isinstance(video_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id)
+            or type(revision) is not int or not isinstance(key, str)):
+        raise ValueError("Geçerli YouTube video kimliği ve görev gerekli.")
+    with worker_lock(root):
+        jobs = snapshot(root)
+        d, m = next(((d, m) for d, m in jobs if d.name == key), (None, {}))
+        name = m.get("in_flight")
+        if (not d or m.get("_revision") != revision or m.get("state") != "needs_review"
+                or m.get("review_phase") not in ("merged", "restored") or not name
+                or not _valid_ledger(m) or name not in m["manifest"] or name in m["uploaded"]
+                or not m.get("in_flight_title") or _hash(d / name) != m["manifest"][name]):
+            raise ValueError("Görev veya dosya eşleştirmeye uygun değil.")
+        if any(video_id in item.get("uploaded", {}).values() for _, item in jobs):
+            raise ValueError("Video zaten bir görevde kayıtlı.")
+        if not m.get("youtube_account") or kickyt.account_id() != m["youtube_account"]:
+            raise ValueError("İlk YouTube hesabıyla oturum açın.")
+        yt = (client or kickyt.youtube_client)()
+        result = yt.videos().list(part="snippet,status,processingDetails,fileDetails", id=video_id,
+                                  fields="items(id,snippet(channelId,title),status,processingDetails/processingStatus,fileDetails/fileSize)").execute()
+        item = next((v for v in result.get("items", []) if v.get("id") == video_id), {})
+        snippet = item.get("snippet", {})
+        status = item.get("status", {})
+        if (snippet.get("channelId") != m["youtube_account"] or snippet.get("title") != m["in_flight_title"]
+                or str(item.get("fileDetails", {}).get("fileSize")) != str((d / name).stat().st_size)
+                or not m.get("selected_privacy") or status.get("privacyStatus") != m["selected_privacy"]
+                or status.get("uploadStatus") != "processed"
+                or item.get("processingDetails", {}).get("processingStatus") != "succeeded"):
+            raise ValueError("Video, kanal, başlık, dosya boyutu, gizlilik veya işleme sonucu uyuşmuyor.")
+        m["uploaded"][name] = video_id
+        m.get("sessions", {}).pop(name, None)
+        m.update(state="merged", reconciled=True)
+        for k in ("in_flight", "in_flight_title", "progress", "error", "review_phase", "upload_retry_at"):
+            m.pop(k, None)
+        write_meta(d, m)
+        return {"ok": True}

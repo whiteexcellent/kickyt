@@ -4,3 +4,5 @@ google-auth-oauthlib
 curl_cffi
 pystray>=0.19.5; sys_platform == "win32"
 Pillow>=10
+psutil>=6
+tzdata; sys_platform == "win32"

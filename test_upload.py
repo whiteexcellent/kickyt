@@ -106,8 +106,9 @@ class UploadTests(unittest.TestCase):
             ui.save({**data, "next": "9"})
             self.assertEqual((self.dir / "bolum.txt").read_text(), "9")
 
-    def test_backup_failure_keeps_file(self):
-        kickyt.write_meta(self.dir, {"state": "merged", "title": "t", "date": "d", "episode": 1,
+    @patch.object(kickyt, "account_id", return_value="owner")
+    def test_backup_failure_keeps_file(self, account):
+        kickyt.write_meta(self.dir, {"state": "merged", "youtube_account": "owner", "selected_privacy": "private", "title": "t", "date": "d", "episode": 1,
                                      "uploaded": {"video_00.mp4": "VID"}})
         cfg = dict(kickyt.DEFAULTS, channel="x", backup_dir=str(self.dir / "yok"))
         with self.assertRaises(RuntimeError):
@@ -117,7 +118,7 @@ class UploadTests(unittest.TestCase):
         from unittest.mock import Mock
         client = Mock()
         client().videos().list().execute.return_value = {"items": [{"id": "VID",
-            "status": {"uploadStatus": "processed"}, "processingDetails": {"processingStatus": "succeeded"}}]}
+            "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": "processed"}, "processingDetails": {"processingStatus": "succeeded"}}]}
         kickyt.process(self.dir, dict(cfg, backup_dir=""), client)
         self.assertEqual(kickyt.read_meta(self.dir)["state"], "done")
 

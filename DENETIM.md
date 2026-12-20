@@ -1,3 +1,7 @@
+# KickYT 1.2.0
+
+217 yerel test ve node test_panel.js geçti. Kısa kliplerle çalışıldı. Gerçek Kick klibi ve YouTube yüklemesi bu sürümde doğrulanmadı. Bkz. UZUN-VIDEO.md.
+
 # KickYT 1.1.0 • 20 Aralık 2026
 
 175 yerel test geçti. Test adları TESTLER.txt içinde. Sekiz saatlik sentetik akış ile kısa 1080p60 testi ayrı çalıştırıldı. Gerçek bir uzun yayının veya özel YouTube aktarımının kanıtı bu testlere dahil değildir. Windows derleme ve imza durumu için sürümün Actions kaydına bakın.
