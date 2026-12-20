@@ -45,10 +45,10 @@ jobs:
           .\.venv-build\Scripts\python.exe windows_smoke.py package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           (Resolve-Path 'dist\KickYT\_internal\tools').Path >> $env:GITHUB_PATH
-      - name: Load regression suite from the tested 1.3.0 revision
+      - name: Load regression suite from the tested 1.3.1 revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: bca000c998163873f12c9132792b4781f0f7465c
+          ref: 38f00d2d6f1f3e1486fb11df1f3ae6bd3004caae
           path: .ci-suite
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -61,7 +61,7 @@ jobs:
         run: |
           Copy-Item .ci-suite/test_*.py, .ci-suite/test_*.js, .ci-suite/endurance.py -Destination .
       - name: Validate panel behavior
-        run: node test_panel.js && node test_prefs.js
+        run: node test_panel.js && node test_prefs.js && node test_ui131.js
       - name: Run Windows regression tests
         shell: cmd
         run: .venv-build\Scripts\python.exe -m unittest discover -v
@@ -86,7 +86,7 @@ jobs:
       - name: Test installed application without system FFmpeg
         shell: pwsh
         run: |
-          if ('${{ steps.sign_app.outputs.signed }}' -ne '${{ steps.sign_setup.outputs.signed }}') {
+          if ('${{ steps.sign_app.outputs.signed }}' -ne '${{ steps.sign_setup.outputs.signed }}' -or '${{ steps.sign_app.outputs.signer }}' -ne '${{ steps.sign_setup.outputs.signer }}') {
             throw 'Partial Authenticode signing is not allowed'
           }
           $version = python -c "from version import VERSION; print(VERSION)"
@@ -116,7 +116,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.3.0'))
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.3.1'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -175,7 +175,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "$tag"
           else
-            test "$tag" = v1.3.0
+            test "$tag" = v1.3.1
           fi
           signature="Bu sürüm Authenticode ile imzalanmamıştır."
           if [[ "$SIGNED" == true ]]; then
@@ -183,7 +183,7 @@ jobs:
           fi
           gh release create "$tag" KickYT-provenance.sigstore.json KickYT-Setup-x64.exe KickYT-Setup-x64.exe.sha256 KickYT-windows-x64.zip KickYT-windows-x64.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KickYT $tag" --latest \
-            --notes "Yeni panel, kaynak ve trafik göstergeleri, oynatma listesi seçimi, klip düzenleme ve taşınabilir ayarlar. Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe pakete dahildir. Kurulum ve ZIP için Sigstore kaynak imzası doğrulandı. $signature Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
+            --notes "Parça doğrulama, hesap ve görünürlük onayı, kesintiden kurtarma ve dosya güvenliği. Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe pakete dahildir. Kurulum ve ZIP için Sigstore kaynak imzası doğrulandı. $signature Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
 
   verify:
     needs: release
@@ -209,13 +209,13 @@ jobs:
           for attempt in range(6):
               try:
                   try:
-                      release = updater._latest("1.2.2")
+                      release = updater._latest("1.3.0")
                   except HTTPError as exc:
                       if exc.code not in (403, 429):
                           raise
                       print("Using authenticated release metadata after API limit")
                       data = subprocess.check_output(["gh", "api", updater.API])
-                      release = updater._release(json.loads(data), "1.2.2")
+                      release = updater._release(json.loads(data), "1.3.0")
                   assert release and release.version == updater.VERSION
                   with tempfile.TemporaryDirectory() as tmp:
                       updater._download(pathlib.Path(tmp)/updater.ASSET, release)

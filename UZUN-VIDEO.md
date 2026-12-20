@@ -11,3 +11,11 @@ Tek parça en fazla 12 saat ve 256 GB olabilir. Otomatik birleştirme varsayıla
 **Test kapsamı** kısa sentetik klip, yerel YouTube yanıtları ve benzetilmiş sınır değerleri. Uzun yayın indirilmedi. Gerçek kanalın yetkisi ancak kendi hesabıyla kontrol edilebilir.
 
 [YouTube sınırları](https://support.google.com/youtube/answer/71673) · [Kanal izinleri](https://developers.google.com/youtube/v3/docs/channels#status.longUploadsStatus)
+
+## 1.3.1 güvenlik kontrolleri
+
+Panelde hedef kanal kimliğini ve yerel dosya tercihini kontrol edin. Herkese açık görevler varsa izlemeyi panelden onaylayın. Otomatik başlangıç bu durumda onay bekler. Kaydedilmemiş değişiklikleri önce kaydedin.
+
+Yeni görevlerde her parçanın süresi (bir saniye tolerans) ve orijinal bayt sayısı YouTube ile karşılaştırılır. Bilgiler henüz yoksa işlem bekler. Uyuşmazlıkta otomatik silme durur. Tek seferlik işlem de doğrulamayı bekler. Oturum sona erdiyse önce YouTube Studio'da videoyu arayın. Varsa eşleştirin. Yoksa ve yükleme yapılmadığından eminseniz yeniden başlatmayı onaylayın. Yeni oturum sıfırdan başlayabilir.
+
+Testlerde yalnızca kısa sentetik klipler ve ağ simülasyonu kullanıldı. 256 GB sınırı sanal dosyada son parça üzerinden sınandı. Çok saatli gerçek yükleme doğrulanmadı.

@@ -65,10 +65,21 @@ nav{min-width:0}
 #history [data-state="done"]>span:last-child{color:var(--green)}
 @media(max-width:760px){#controls>div+div{border:0;border-top:1px solid var(--line);padding:16px 0 0}#overview{grid-template-columns:repeat(2,minmax(0,1fr))}#overview>div{padding:10px}#overview dd{font-size:15px}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
+#targetSummary,#critical,#pendingSettings{padding:12px 16px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+#critical{background:#421f29;border-color:#fe9b92;color:#ffe3dc}
+#pendingSettings,#deleteWarning,#queueWarning,#publicWarning{color:#ffce8a}
+#targetSummary p{margin:4px 0}
 </style>
 <main>
 <header><h1>Kick<b>YT</b></h1><span class="pill" id="status">…</span>
 <button id="toggle" class="main">Başlat</button><button id="latest" onclick="post('latest')">Son yayını yükle</button></header>
+<div id="targetSummary" class="wide">
+<strong id="activeTarget">YouTube hedefi kontrol ediliyor…</strong>
+<p hidden id="publicWarning">Herkese açık yükleme etkin. Bazı videolar herkes tarafından görülebilir.</p>
+<p hidden id="deleteWarning">Bazı görevlerde YouTube doğrulamasından sonra yerel MP4 silinecek. Kopya istiyorsanız yeni görevi eklemeden önce saklama ayarını açın.</p>
+</div>
+<div id="pendingSettings" class="wide" role="status" hidden>Kaydedilmemiş değişiklikler var. Aktarım başlatmadan önce ilgili ayarları kaydedin.</div>
+<div id="critical" class="wide" role="alert" hidden></div>
 <nav class="wide" aria-label="Bölümler"><a href="#controls">Aktarım</a><a href="#history">Görevler</a><a href="#archivePanel">Kick arşivi</a><a href="#downloads">Dosyalar</a><a href="#p2mount">Araçlar</a><a href="#settings">Ayarlar</a><a href="#youtube">YouTube</a><a href="#updates">Sürüm</a><a href="#support">Tanılama</a></nav><p class="wide hint" id="watching" hidden></p><section class="wide" id="transfers" hidden aria-live="polite"></section>
 
 <dl id="overview" class="wide" aria-label="Durum özeti">
@@ -79,11 +90,11 @@ nav{min-width:0}
 </dl>
 <section class="wide" id="controls">
 <div><h2>Kick · İndirme</h2><p id="pauseInfo" role="status" class="hint"></p><button id="pauseVods" disabled>Duraklat</button></div>
-<div><h2>YouTube · Yükleme</h2><p id="uploadInfo" role="status" class="hint"></p><button id="pauseUploads" disabled>Duraklat</button></div>
+<div><h2>YouTube · Yükleme</h2><p id="uploadTarget" class="hint"></p><p id="uploadInfo" role="status" class="hint"></p><button id="pauseUploads" disabled>Duraklat</button></div>
 </section>
 <section class="wide" id="history"><div class="line"><h2>Görevler</h2><div class="actions"><span class="hint" id="pageInfo"></span><button id="prevPage" disabled>Önceki</button><button id="nextPage" disabled>Sonraki</button></div></div><div id="queueError" role="alert" hidden><p class="error">Görev kuyruğu okunamadı. İzlemeyi durdurun. Son sağlam yedekten sonra yapılan işlemleri kurtarma sonrasında kontrol edin.</p>
 <button disabled id="queueRestore">Son sağlam yedekten kurtar</button></div><ul id="videos"></ul></section>
-<section class="wide" id="archivePanel"><h2>Yayın kayıtları</h2><p class="hint" id="archiveSummary">Yayınlar alınıyor…</p><div class="actions"><strong id="selection"></strong><button id="clear" disabled>Seçimi temizle</button><button class="main" id="enqueue" disabled>YouTube sırasına ekle</button></div><p id="queueHint" class="hint"></p><ul id="vods"></ul></section>
+<section class="wide" id="archivePanel"><h2>Yayın kayıtları</h2><p class="hint" id="archiveSummary">Yayınlar alınıyor…</p><p id="queueWarning"></p><div class="actions"><strong id="selection"></strong><button id="clear" disabled>Seçimi temizle</button><button class="main" id="enqueue" disabled>YouTube sırasına ekle</button></div><p id="queueHint" class="hint"></p><ul id="vods"></ul></section>
 <section class="wide" id="desktop">
 <div><h2>Masaüstü</h2><p class="hint" id="tray"></p><strong id="free"></strong></div>
 <div><label for="login">Windows oturumu açıldığında</label>
@@ -145,7 +156,7 @@ nav{min-width:0}
 <div style="display:grid;gap:16px;align-content:start;min-width:0">
 <section><h2>Sabit kapak</h2><div id="preview">Kapak yok</div>
 <label for="thumb">JPG veya PNG, en fazla 2 MB (1280×720)</label><input type="file" id="thumb" accept="image/jpeg,image/png"></section>
-<section id="youtube"><h2>YouTube bağlantısı</h2><p id="yt" class="hint"></p>
+<section id="youtube"><h2>YouTube bağlantısı</h2><strong id="ytAccount"></strong><p id="yt" class="hint"></p>
 <label for="secret">client_secret.json</label><input type="file" id="secret" accept=".json">
 <button id="connect" style="margin-top:10px" onclick="post('auth')">YouTube ile giriş yap</button><button id="health" disabled>İzinleri ve uzun video hakkını kontrol et</button>
 <p id="healthInfo" role="status" class="hint"></p><pre id="authlog" hidden></pre>
@@ -160,6 +171,7 @@ nav{min-width:0}
 <!-- OVERLAY -->
 <section class="wide" id="updates"><div class="line"><h2>Güncellemeler</h2><span class="pill" id="version"></span></div>
 <details><summary>Sürüm geçmişi</summary>
+<p><strong>1.3.1</strong> · Kanal ve silme uyarıları, herkese açık aktarım onayı, kritik hata özeti.</p>
 <p><strong>1.3.0</strong> · Ana kanal ve görünürlük özeti, örnek başlık ve kısım önizlemesi, Türkçe hata açıklamaları.</p>
 <p><strong>1.2.2</strong> · Dosyalar sayfalara ayrıldı. Büyük arşivlerde geçmiş sorguları azaltıldı.</p><p><strong>1.2.1</strong> · Uzun video kontrolleri, görev kurtarma, öncelik ve kaynak kullanımı.</p>
 <p><strong>1.1.0</strong> · Dahili FFmpeg, indirme duraklatma ve donanım hızlandırma.</p>
@@ -183,10 +195,55 @@ const checkFields=["keep_files","adaptive_network","original_names","capture_cha
 let downloadsPaused=false,uploadsPaused=false,page=1,savedPrefs=null,healthBusy=false,backupBusy=false;
 let dirty=false, on=false, timer, loadedNext="";
 function say(t){$("msg").textContent=explain(t);clearTimeout(timer);timer=setTimeout(()=>$("msg").textContent="",5000)}
+let account="", publicRisk=false, dirtyRevision=0, savePending=false;
+function unsaved(){return dirty||savePending||!!window.p2Dirty?.()}
+function reflectDirty(){
+ const blocked=unsaved();
+ $("pendingSettings").hidden=!blocked;
+ $("latest").disabled=on||!ready||blocked||!saved?.channel;
+ $("toggle").disabled=!on&&(!ready||blocked||!saved?.channel);
+ $("pauseUploads").disabled=uploadsPaused&&blocked;
+ $("ytTest").disabled=!ready||on||blocked;
+ updateSelection()
+}
+function guardTransfer(path,body){
+ const privateOnly=path==="clip"||(path==="youtube-test"&&body.mode==="private");
+ if(!privateOnly&&!["start","latest","queue","restart-expired"].includes(path)&&
+   !(path==="login"&&body.mode==="monitor")&&!(path==="resume-monitor"&&body.enabled)&&
+   !(path==="upload-pause"&&body.paused===false))return true;
+ if(unsaved()){say("Önce değişikliklerinizi kaydedin.");return false}
+ if(!ready||!account){say("Önce hedef YouTube hesabını doğrulayın.");return false}
+ body.expected_account=account;
+ if(publicRisk&&!privateOnly){
+   if(!confirm("YouTube hedefi · "+account+"\nBu işlem HERKESE AÇIK yüklemeleri başlatabilir. Videolar herkes tarafından görülebilir. Devam edilsin mi?"))return false;
+   body.confirm_public=true
+ }
+ return true
+}
+function showSafety(s){
+ account=s.token&&!s.auth_running?s.youtube_account||"":"";
+ const target="YouTube hedefi · "+(account||"Bağlı kanal doğrulanmadı");
+ for(const id of ["activeTarget","uploadTarget","ytAccount"])$(id).textContent=target;
+ publicRisk=!!s.public_uploads||s.active.privacy==="public"||s.watching.some(w=>w.privacy==="public");
+ const deletion=!!s.deletes_local||s.active.keep_files===false;
+ $("deleteWarning").hidden=!deletion;
+ $("publicWarning").hidden=!publicRisk;
+ $("queueWarning").textContent=[target,publicRisk?"Herkese açık yükleme etkin":"",deletion?"Yerel MP4 silinebilir":""].filter(Boolean).join(" · ");
+ const task=s.videos.find(v=>v.state==="needs_review");
+ const warning=s.queue_error?"Görev kuyruğu okunamadı. Kurtarma seçenekleri için Görevler bölümüne bakın.":
+   s.critical_error||(task&&(task.error||"İncelenmesi gereken bir görev var."))||
+   (s.running&&!s.token&&s.token_issue);
+ $("critical").hidden=!warning;
+ $("critical").textContent=warning?"Kontrol gerekli · "+explain(warning):""
+}
 async function post(path,body={}){
+  if(!guardTransfer(path,body)){refresh();return}
+  const revision=dirtyRevision;
+  if(path==="save"){if(savePending)return;savePending=true}
   try{const r=await fetch("/"+path,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(body)});
-    const d=await r.json();say(r.ok?"Tamam":explain(d.error));if(r.ok&&path==="save"){dirty=false;$("importStatus").textContent=""}refresh()}
-  catch{say("Panele ulaşılamıyor. KickYT’nin açık olduğunu kontrol edin.")}}
+    const d=await r.json();say(r.ok?"Tamam":explain(d.error));if(r.ok&&path==="save"&&revision===dirtyRevision){dirty=false;$("importStatus").textContent=""}if(!r.ok){$("critical").hidden=false;$("critical").textContent=explain(d.error)}else await refresh()}
+  catch{say("Panele ulaşılamıyor. KickYT’nin açık olduğunu kontrol edin.")}
+  finally{if(path==="save"){savePending=false;reflectDirty()}}}
 function explain(message){
  const msg=String(message||"İşlem tamamlanamadı.");
  for(const [pattern,label] of [
@@ -364,18 +421,19 @@ function updateSelection(){
  const n=picks.size,total=[...picks].reduce((sum,id)=>sum+estimates.get(id),0);
  const privacy={private:"Gizli",unlisted:"Liste dışı",public:"Herkese açık"}[saved?.privacy];
  $("selection").textContent=n+" yayın seçildi"+(total?" · ≈ "+gb(total):"")+" · YouTube · "+privacy;
- $("enqueue").disabled=!n||sending||single||dirty||!ready;
+ $("enqueue").disabled=!n||sending||single||unsaved()||!ready;
  $("enqueue").textContent=sending?"Ekleniyor…":on?"YouTube sırasına ekle":"Sıraya ekle ve izlemeyi başlat";
  $("clear").disabled=!n||sending;
- $("queueHint").textContent=!ready?"YouTube bağlantısını kontrol edin.":dirty?"Önce ayarları kaydedin.":single?"Tek seferlik işlemin bitmesini bekleyin.":"Seçilen yayınlar eskiden yeniye aktarılır. Toplam boyut tahminidir.";
+ $("queueHint").textContent=!ready?"YouTube bağlantısını kontrol edin.":unsaved()?"Önce ayarları kaydedin.":single?"Tek seferlik işlemin bitmesini bekleyin.":"Seçilen yayınlar eskiden yeniye aktarılır. Toplam boyut tahminidir.";
 }
 $("clear").onclick=()=>{picks.clear();for(const el of $("vods").querySelectorAll("input"))el.checked=false;updateSelection()};
 async function command(name,data){
+ if(!guardTransfer(name,data))throw Error("İşlem başlatılmadı. Ayarları ve hedef kanalı kontrol edin.");
  const r=await fetch("/"+name,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(data)});
  const result=await r.json();if(!r.ok)throw Error(explain(result.error));return result;
 }
 $("enqueue").onclick=async()=>{
- if(!picks.size||sending||dirty)return;
+ if(!picks.size||sending||unsaved())return;
  sending=true;updateSelection();
  try{
   const ids=[...picks];
@@ -476,7 +534,7 @@ $("login").onchange=async()=>{
   catch(e){say(e.message)}finally{loginPending=false;refresh()}
 };
 $("ytTest").onclick=()=>{
- if(confirm("Bağlı YouTube kanalına dört saniyelik gizli bir test videosu yüklensin mi? Kota kullanılır ve video otomatik silinmez."))
+ if(confirm(""+account+" kanalına dört saniyelik gizli bir test videosu yüklensin mi? Kota kullanılır ve video otomatik silinmez."))
    post("youtube-test",{mode:"private",confirm:true});
 };
 $("ytVerify").onclick=()=>post("youtube-test",{mode:"verify"});
@@ -507,7 +565,7 @@ async function refresh(){
 }
 async function renderState(){
   const requestedPage=page;
-  let s;try{const response=await fetch("/state?page="+requestedPage,{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error();s=await response.json()}catch{$("status").textContent="Bağlantı yok";return}
+  let s;try{const response=await fetch("/state?page="+requestedPage,{signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error();s=await response.json()}catch{ready=false;account="";$("critical").hidden=false;$("critical").textContent="Panel bağlantısı kesildi. Hedef kanal doğrulanamadı.";$("status").textContent="Bağlantı yok";return}
   $("saveNotice").textContent=!s.running?"":"Kaydedilen ayarlar bir sonraki başlatmada uygulanır.";
   if(requestedPage!==page)return;
   const u=s.update;
@@ -543,7 +601,7 @@ async function renderState(){
   $("ytTest").disabled=$("ytVerify").disabled=!ready||s.running;
   $("ytResult").textContent=s.testing?"Deneme sürüyor…":s.test_log;
   saved=s.active;single=s.single;if(!s.queue_error&&(Date.now()-lastFilesCheck>30000||lastRunning!==s.running)){lastFilesCheck=Date.now();lastRunning=s.running;files()}
-  window.onP2State?.(s);
+  showSafety(s);window.onP2State?.(s);
   $("overviewChannel").textContent=saved.channel||"Seçilmedi";
   $("overviewPrivacy").textContent=({private:"Gizli",public:"Herkese açık",unlisted:"Liste dışı"})[saved.privacy]||"—";
   $("overviewPrivacy").dataset.alert=String(saved.privacy==="public");
@@ -571,8 +629,7 @@ async function renderState(){
   if(!dirty){loadedNext=String(s.next);for(const f of fields)$(f).value=f==="next"?s.next:(s.config[f]??(f==="max_downloads"?1:""));for(const f of checkFields)$(f).checked=!!s.config[f];preview()}
   if(!s.thumb){$("preview").style.backgroundImage="none";$("preview").textContent="Kapak yok"}else{$("preview").style.backgroundImage=`url(/thumb?${s.thumb})`;$("preview").textContent=""}
   $("secret").disabled=$("connect").disabled=on||s.auth_running||s.testing;
-  $("latest").disabled=on||!ready||dirty||!saved.channel;
-  $("toggle").disabled=!on&&(!ready||dirty||!saved.channel);
+  reflectDirty();
   $("login").querySelector('[value="monitor"]').disabled=!ready||!saved.channel;
   $("yt").textContent=s.auth_running?"Tarayıcıda giriş bekleniyor…":s.token?"Okuma ve yükleme izinleri kayıtlı.":s.secret?s.token_issue:s.token_issue+" Önce client_secret.json dosyasını seçin.";
   $("yt").style.color=s.token?"":"#ffbf72";
@@ -587,6 +644,15 @@ async function renderState(){
     if(v.thumbnail_error)a.append(element("div","Kapak bekliyor · "+v.thumbnail_error,"hint"));
     if(v.error&&v.state!=="done")a.append(element("div","Hata · "+explain(v.error),"hint error"));
     if(v.state==="needs_review"&&v.in_flight){
+      if(v.expired_upload===v.in_flight){
+        const retry=element("button","Süresi dolan yüklemeyi baştan gönder");
+        retry.disabled=on||!ready||unsaved();
+        retry.onclick=()=>{
+          if(confirm("YouTube Studio’da "+v.in_flight+" için yüklemenin bulunmadığını kontrol ettiniz mi? Baştan göndermek mükerrer videoya neden olabilir."))
+            post("restart-expired",{key:v.key,revision:v._revision,confirm:true})
+        };
+        a.append(retry)
+      }
       const match=element("button","YouTube kaydıyla eşleştir");
       match.onclick=()=>reconcile(v);match.disabled=on||!ready;
       a.append(element("p","YouTube Studio’da doğru videoyu bulun. Eşleştirmek için izlemeyi durdurun.","hint"),match);
@@ -594,7 +660,7 @@ async function renderState(){
     for(const id of Object.values(v.uploaded||{})){const l=document.createElement("a");l.href="https://youtu.be/"+encodeURIComponent(id);l.target="_blank";l.textContent=" izle";b.append(l)}
     li.append(a,b);return li}));
   $("log").textContent=s.log||"Henüz kayıt yok."}
-$("form").oninput=e=>{if(["previewChannel","previewSource","previewDate","previewParts"].some(id=>e?.target===$(id))){preview(false);return}dirty=true;$("latest").disabled=true;if(!on)$("toggle").disabled=true;preview();updateSelection()};
+$("form").oninput=e=>{if(["previewChannel","previewSource","previewDate","previewParts"].some(id=>e?.target===$(id))){preview(false);return}dirty=true;dirtyRevision++;preview();reflectDirty()};
 $("form").onsubmit=e=>{e.preventDefault();const b={next_was:loadedNext};for(const f of checkFields)b[f]=$(f).checked;for(const f of [...fields,"manual_vods","channel_settings","min_free_gb","max_storage_gb","archive_pages"])b[f]=$(f).value;post("save",b)};
 $("toggle").onclick=()=>{if(!on||confirm("Durdurmak devam eden aktarımı keser. Yeniden başlatınca kayıtlı ilerleme kontrol edilir. Durdurulsun mu?"))post(on?"stop":"start")};
 for(const id of ["thumb","secret"])$(id).onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>post(id,{data:r.result.split(",")[1]});r.readAsDataURL(f)};

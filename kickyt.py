@@ -266,7 +266,7 @@ def note_error(d, error):
 def try_download(d, cfg):
     """Hata olursa giderek uzayan aralıkla tekrar dener, diğer yayınları engellemez."""
     meta = read_meta(d)
-    if time.time() < meta.get("retry_at", 0):
+    if _blocked(meta) or time.time() < meta.get("retry_at", 0):
         return
     try:
         download(d, cfg)
@@ -274,6 +274,8 @@ def try_download(d, cfg):
         log.exception("%s indirilemedi, sonra tekrar denenecek", d.name)
         meta = read_meta(d)
         import automation
+        if isinstance(e, youtube_policy.Rejected) and _block(d, meta, e):
+            return
         if isinstance(e, automation.DiskFull):
             meta["state"] = "queued"
             if getattr(e, "required_total", None):
@@ -310,6 +312,8 @@ def advance_queue(cfg, root):
     now = time.time()
     for folder, meta in durable.snapshot(root, ("queued", "download", "ended", "merged")):
         if meta.get("selected_channel", cfg["channel"]) != cfg["channel"]:
+            continue
+        if _blocked(meta):
             continue
         if meta["state"] in ("ended", "merged", "download"):
             if max(meta.get("retry_at", 0), meta.get("upload_retry_at", 0)) <= now:
@@ -357,7 +361,7 @@ def vod_cycle(profiles, root):
         try:
             advance_queue(dict(cfg, max_downloads=limit), root)
             rows = [(folder, meta) for folder, meta in durable.snapshot(root, ("download",))
-                    if meta.get("selected_channel") == cfg["channel"] and meta.get("retry_at", 0) <= time.time()]
+                    if meta.get("selected_channel") == cfg["channel"] and not _blocked(meta) and meta.get("retry_at", 0) <= time.time()]
             rows.sort(key=lambda row: (-row[1].get("priority", 0), row[1].get("end_ts", 0)))
             batches.append([(folder, cfg, m.get("priority", 0)) for folder, m in rows])
         except Exception:
@@ -404,26 +408,88 @@ def upload_latest(cfg, root):
         write_meta(d, meta)
     if meta.get("selected_channel") != cfg["channel"] or meta["state"] == "needs_review":
         sys.exit("Kanal veya görev durumu incelenmeli.")
-    for attempt in range(1, 13):
+    failures = 0
+    while True:
+        current = read_meta(d)
+        if _blocked(current):
+            sys.exit(current.get("error") or "Görevi geçmişten kontrol edin.")
         try:
-            if read_meta(d)["state"] == "download":
+            if current["state"] == "download":
                 download(d, cfg)
             process(d, cfg)
             current = read_meta(d)
             if current["state"] == "needs_review":
                 sys.exit(current.get("error", "İnceleme gerekli."))
-            if current["state"] == "verifying":
-                log.info("YouTube işleme onayı bekleniyor. İzlemeyi başlatarak doğrulamayı sürdürün.")
-            return
+            if current["state"] == "done":
+                return
+            if current["state"] in ("verifying", "merged", "cleanup") and current.get("verify_after"):
+                log.info("YouTube işleme onayı bekleniyor. Tek seferlik işlem doğrulama bitince kapanacak.")
+                failures = 0
+                time.sleep(max(1, min(120, current["verify_after"] - time.time())))
+                continue
+            sys.exit("Görev tamamlanamadı. Görev durumunu kontrol edin.")
         except Exception as e:
-            log.exception("Deneme %s/12 başarısız", attempt)
+            failures += 1
             deferred = youtube_policy.defer(BASE, e)
+            if not deferred and _block(d, read_meta(d), e):
+                sys.exit(read_meta(d)["error"])
             note_error(d, deferred or e)
             if deferred:
                 sys.exit(str(deferred))
-            if attempt == 12:
+            if failures >= 12:
                 sys.exit("Yüklenemedi. Sorunu giderip tekrar deneyin.")
             time.sleep(300)
+
+
+def _token_stamp():
+    try:
+        return TOKEN.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _blocked(meta):
+    block = meta.get("upload_blocked")
+    if not isinstance(block, dict) or block.get("retry") != meta.get("manual_retry", 0):
+        return False
+    return "token" not in block or block["token"] == _token_stamp()
+
+
+def _block(d, meta, error):
+    failure = youtube_policy.rejection(error)
+    if failure is None:
+        return False
+    block = {"retry":meta.get("manual_retry", 0)}
+    if failure.reauth:
+        block["token"] = _token_stamp()
+    meta.update(upload_blocked=block, error=str(failure), upload_retry_at=0, retry_at=0)
+    write_meta(d, meta)
+    log.warning("%s • %s", d.name, failure)
+    return True
+
+
+def restart_expired(root, key, revision):
+    """Operator has checked Studio and explicitly approved replacing a dead session."""
+    import task_tools
+    with durable.worker_lock(root):
+        d = task_tools._folder(Path(root).resolve(), key)
+        m = read_meta(d)
+        name = m.get("expired_upload")
+        if (not name or m.get("state") != "needs_review" or m.get("review_phase") != "merged"
+                or type(revision) != int or revision != m.get("_revision")
+                or name != m.get("in_flight") or not m.get("sessions", {}).get(name)
+                or not durable._valid_ledger(m) or name in m["uploaded"] or name not in m["manifest"]
+                or not m.get("youtube_account") or m["youtube_account"] != account_id()
+                or durable._hash(d / name) != m["manifest"][name]):
+            raise ValueError("Oturum veya görev değişti. Dosyayı ve ilk YouTube hesabını kontrol edin.")
+        m["sessions"].pop(name)
+        for k in ("in_flight","in_flight_title","expired_upload","progress","review_phase",
+                  "error","upload_blocked","upload_retry_at"):
+            m.pop(k, None)
+        m.update(state="merged",manual_retry=m.get("manual_retry",0)+1)
+        write_meta(d,m)
+        return {"ok":True}
+
 
 # ---------- birleştirme ----------
 def merge(d, part_hours):
@@ -450,7 +516,7 @@ def youtube_client():
         token = read_token()
         creds = Credentials.from_authorized_user_info(token)
         if not creds.has_scopes(SCOPES):
-            raise RuntimeError("YouTube okuma izni gerekli. Panelden tekrar giriş yapın.")
+            raise AccessError("YouTube okuma izni gerekli. Panelden tekrar giriş yapın.")
         if not creds.valid:
             creds.refresh(Request())
             save_token(creds, token.get("kickyt_account"))
@@ -466,36 +532,44 @@ class PreflightError(RuntimeError):
     safe_rejection = True
 
 
+class AccessError(PreflightError, youtube_policy.LoginRequired):
+    pass
+
+
+class InvalidUpload(PreflightError, youtube_policy.Rejected):
+    pass
+
+
 def youtube_health(duration=0, expected=None, *, yt=None, playlist=None):
     youtube_policy.check(BASE)
     try:
         owner = account_id()
         if not owner or (expected and expected != owner):
-            raise PreflightError("YouTube hesabı değişti. Görevin ilk hesabıyla yeniden giriş yapın.")
+            raise AccessError("YouTube hesabı değişti. Görevin ilk hesabıyla yeniden giriş yapın.")
         if playlist and _PLAYLIST_SCOPE not in (read_token().get("scopes") or []):
-            raise PreflightError("Oynatma listesi izni için panelden yeniden giriş yapın.")
+            raise AccessError("Oynatma listesi izni için panelden yeniden giriş yapın.")
         api = yt or youtube_client()
         rows = api.channels().list(part="id,status", mine=True).execute().get("items", [])
         if len(rows) != 1 or rows[0].get("id") != owner:
-            raise PreflightError("YouTube kanal kimliği eşleşmiyor. Doğru kanalı bağlayın.")
+            raise AccessError("YouTube kanal kimliği eşleşmiyor. Doğru kanalı bağlayın.")
         status = rows[0].get("status", {}).get("longUploadsStatus", "longUploadsUnspecified")
         if duration > 900 and status != "allowed":
             message = {
                 "eligible": "15 dakikadan uzun videolar için youtube.com/verify üzerinden kanalı doğrulayın.",
                 "disallowed": "Kanal uzun videoya kapalı. YouTube Studio’da özellik uygunluğunu ve kısıtlamaları kontrol edin.",
             }.get(status, "15 dakikadan uzun video izni doğrulanamadı. Kanal erişimini yenileyip tekrar kontrol edin.")
-            raise PreflightError(message)
+            raise AccessError(message)
         if playlist:
             lists = api.playlists().list(part="snippet", id=playlist,
                                          fields="items(id,snippet/channelId)").execute().get("items", [])
             if not any(row.get("id") == playlist and row.get("snippet", {}).get("channelId") == owner
                        for row in lists):
-                raise PreflightError("Oynatma listesi bulunamadı veya bağlı YouTube kanalına ait değil.")
+                raise AccessError("Oynatma listesi bulunamadı veya bağlı YouTube kanalına ait değil.")
         return {"account": owner, "longUploadsStatus": status}
     except (PreflightError, youtube_policy.Deferred):
         raise
     except Exception as exc:
-        raise (youtube_policy.defer(BASE, exc) or
+        raise (youtube_policy.defer(BASE, exc) or youtube_policy.rejection(exc) or
                PreflightError("YouTube bağlantısı doğrulanamadı. Ağı ve kanal izinlerini kontrol edin.")) from None
 
 def clean_title(text, suffix=""):
@@ -519,7 +593,7 @@ def upload_file(yt, path, title, cfg, description, session=None, on_update=None)
             duration = video.quality(path)["duration"]
             video.upload_limits(duration, path.stat().st_size)
         except Exception as exc:
-            raise PreflightError("Yükleme öncesi video boyutu veya süresi doğrulanamadı. " + safe_logs.clean(exc)[:160]) from None
+            raise InvalidUpload("Yükleme öncesi video boyutu veya süresi doğrulanamadı. " + safe_logs.clean(exc)[:160]) from None
         youtube_health(duration, cfg.get("_expected_owner"), yt=yt, playlist=cfg.get("playlist_id"))
     with path.open("rb") as stream:
         media = transfer.upload_media(stream, cfg)
@@ -529,6 +603,7 @@ def upload_file(yt, path, title, cfg, description, session=None, on_update=None)
 def _upload_media(yt, media, path, title, cfg, description, session, on_update):
     import transfer
     from googleapiclient.errors import HttpError
+    from google.auth.exceptions import RefreshError
     body = {"snippet": {"title": title, "description": description,
                         "tags": cfg["tags"], "categoryId": cfg["category_id"]},
             "status": {"privacyStatus": cfg["privacy"], "selfDeclaredMadeForKids": False}}
@@ -580,6 +655,13 @@ def _upload_media(yt, media, path, title, cfg, description, session, on_update):
                 if percent >= shown + 10:
                     shown = percent
                     log.info("%s: %%%d", path.name, percent)
+        except RefreshError as e:
+            if req.resumable_uri:
+                checkpoint()
+            failure = youtube_policy.rejection(e)
+            if failure:
+                raise failure from None
+            raise PreflightError("Google oturumu geçici olarak yenilenemedi.") from None
         except HttpError as e:
             code = e.resp.status
             deferred = youtube_policy.defer(BASE, e)
@@ -591,6 +673,14 @@ def _upload_media(yt, media, path, title, cfg, description, session, on_update):
                 log.warning("Yükleme oturumunun süresi dolmuş, baştan başlanıyor.")
                 req, restarts, percent = new_request(), restarts + 1, 0
                 continue
+            if code in (404, 410) and req.resumable_uri:
+                checkpoint()
+                raise
+            failure = youtube_policy.rejection(e)
+            if failure:
+                if req.resumable_uri:
+                    checkpoint()
+                raise failure from None
             if code != 429 and code < 500:
                 if not req.resumable_uri:
                     raise PreflightError(f"YouTube yükleme isteğini reddetti (HTTP {code}). "
@@ -629,7 +719,7 @@ def process(d, cfg, client=None):
     import durable, automation
     meta = read_meta(d)
     if meta.get("youtube_account") and account_id() != meta["youtube_account"]:
-        raise RuntimeError("YouTube hesabı değişti. Görevin ilk hesabıyla yeniden giriş yapın.")
+        raise AccessError("YouTube hesabı değişti. Görevin ilk hesabıyla yeniden giriş yapın.")
     cfg = bound_config(cfg, meta)
     if meta["state"] == "ended" and not (d / ".merge.json").exists():
         size = sum(p.stat().st_size for p in d.glob("ham_*.ts"))
@@ -644,7 +734,7 @@ def upload_cycle(profiles, root):
     for d, meta in durable.snapshot(root, durable.ACTIVE):
         try:
             cfg = by_channel.get(meta.get("selected_channel"))
-            if not cfg or meta["state"] not in ("ended", "merged", "verifying", "backup", "cleanup"):
+            if not cfg or _blocked(meta) or meta["state"] not in ("ended", "merged", "verifying", "backup", "cleanup"):
                 continue
             if meta["state"] in ("ended", "merged") and (not extras.allowed(cfg) or transfer.upload_paused(root)):
                 continue
@@ -659,6 +749,8 @@ def upload_cycle(profiles, root):
             try:
                 meta = read_meta(d)
                 deferred = youtube_policy.defer(BASE, e)
+                if not deferred and _block(d, meta, e):
+                    continue
                 paused = transfer.upload_paused(root)
                 meta.update(error=safe_logs.clean(deferred or e)[:300],
                             upload_retry_at=deferred.until if deferred else (0 if paused else time.time()+300))

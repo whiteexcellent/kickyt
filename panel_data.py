@@ -10,16 +10,36 @@ import version
 
 PAGE_SIZE = 30
 
-def page(root, number):
+def _risk(summary, state, privacy, keep, error):
+    if state in ("done","empty","skipped"):
+        return
+    if privacy == "public":
+        summary["public_uploads"] = True
+    if not keep:
+        summary["deletes_local"] = True
+    if state == "needs_review" or error:
+        import safe_logs
+        summary.setdefault("critical_error", safe_logs.clean(error or "İnceleme bekleyen görev var.")[:300])
+
+
+def page(root, number, summary=None):
     dbfile = root / durable.DATABASE
     if not dbfile.is_file():
         rows = durable.snapshot(root, reverse=True, skip_history=True)
+        if summary is not None:
+            for _,m in rows:
+                _risk(summary,m.get("state"),m.get("selected_privacy"),m.get("settings",{}).get("keep_files"),m.get("error"))
         total = len(rows)
         pages = max(1, (total + PAGE_SIZE-1)//PAGE_SIZE)
         number = min(max(number,1), pages)
         return rows[(number-1)*PAGE_SIZE:number*PAGE_SIZE], number, pages, total
     with closing(sqlite3.connect(dbfile.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as con:
         con.execute("BEGIN")
+        if summary is not None:
+            for row in con.execute("""SELECT state,json_extract(payload,'$.selected_privacy'),
+                json_extract(payload,'$.settings.keep_files'),json_extract(payload,'$.error')
+                FROM jobs WHERE state NOT IN ('done','empty','skipped')"""):
+                _risk(summary,*row)
         # Never sort full JSON payloads (including old upload sessions) into a temporary table.
         active, done = con.execute("""SELECT COUNT(*) FILTER(WHERE state NOT IN ('done','skipped')),
             COUNT(*) FILTER(WHERE state='done') FROM jobs""").fetchone()

@@ -137,6 +137,25 @@ def tail(path, n=60):
         source.seek(max(0, source.seek(0, 2) - 65536))
         return "\n".join(source.read().decode("utf-8", errors="replace").splitlines()[-n:])
 
+def upload_risks(cfg):
+    profiles = extras.channels(cfg) if cfg.get("channel") else [cfg]
+    profiles += list(getattr(jobs.get("worker"), "profiles", [])) if running("worker") else []
+    return dict(public_uploads=any(c.get("privacy")=="public" for c in profiles),
+                deletes_local=any(not c.get("keep_files") for c in profiles))
+
+
+def guard_target(data, public=True):
+    owner = kickyt.account_id()
+    if not owner or data.get("expected_account") != owner:
+        raise ValueError("YouTube hedefi değişti. Paneli yenileyip kanalı kontrol edin.")
+    if public:
+        cfg = config()
+        risks = upload_risks(cfg)
+        panel_data.page(BASE / cfg["data_dir"],1,risks)
+        if risks["public_uploads"] and data.get("confirm_public") is not True:
+            raise ValueError("Herkese açık yükleme için panelden açık onay gerekli.")
+
+
 def state(page=1):
     cfg = config()
     active = active_config(cfg)
@@ -144,15 +163,16 @@ def state(page=1):
     videos = []
     root = BASE / cfg["data_dir"]
     covers = automation.thumbnail_errors(root) if root.exists() else {}
+    risks = upload_risks(cfg)
     try:
-        rows, page, pages, total = panel_data.page(root, page)
+        rows, page, pages, total = panel_data.page(root, page, risks)
         queue_error = False
     except panel_data.sqlite3.DatabaseError:
         rows, page, pages, total = [], 1, 1, 0
         queue_error = True
     for d, m in rows:
         videos.append({"key": d.name, "channel": m.get("selected_channel", cfg["channel"]),
-                       **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "_revision", "in_flight", "error")}})
+                       **{k: m.get(k) for k in ("title", "date", "state", "episode", "uploaded", "progress", "_revision", "in_flight", "expired_upload", "error")}})
         if m.get("error"):
             videos[-1]["error"] = safe_logs.clean(m["error"])
         if m.get("capture_chat"):
@@ -162,7 +182,8 @@ def state(page=1):
     image = cover_path(active)
     issue = token_problem()
     profiles = getattr(jobs.get("worker"), "profiles", []) if running("worker") else []
-    return {"queue_error": queue_error, "page": page, "total_pages": pages, "total_videos":total,
+    risks.setdefault("critical_error", "")
+    return {**risks, "youtube_account": "" if issue else kickyt.account_id(), "queue_error": queue_error, "page": page, "total_pages": pages, "total_videos":total,
             "upload_paused": transfer.upload_paused(root), "paused": transfer.paused(root), "update": updater.status(), "config": cfg, "active": active, "login": desktop.login_mode(), "tray": TRAY,
             "free": shutil.disk_usage(root if root.exists() else BASE).free,
             "next": int(counter.read_text()) if counter.exists() else cfg["first_episode"],
@@ -278,6 +299,19 @@ def enqueue(data):
 
 
 def action(name, data):
+    if (name in ("start","latest","queue","restart-expired") or
+            name=="login" and data.get("mode")=="monitor" or
+            name=="resume-monitor" and data.get("enabled") is True or
+            name=="upload-pause" and data.get("paused") is False and kickyt.TOKEN.exists()):
+        require_login()
+        guard_target(data)
+    if (name=="p2/clip" and data.get("private_upload") or
+            name=="youtube-test" and data.get("mode")=="private") and kickyt.TOKEN.exists():
+        guard_target(data, public=False)
+    if name=="restart-expired":
+        if data.get("confirm") is not True or any(running(n) for n in jobs):
+            raise ValueError("İzlemeyi durdurun ve YouTube Studio kontrolünü onaylayın.")
+        return kickyt.restart_expired(BASE / config()["data_dir"],data.get("key"),data.get("revision"))
     if name == "playlist-options":
         import playlist_picker
         require_login()
@@ -513,13 +547,24 @@ def main():
     background = "--background" in sys.argv
     TRAY = os.name == "nt" and "--no-browser" not in sys.argv
     if "--monitor" in sys.argv and not token_problem() and config()["channel"]:
-        start("worker", [])
+        try:
+            guard_target({"expected_account":kickyt.account_id()})
+        except ValueError:
+            background = False
+        else:
+            start("worker", [])
     if not background and "--no-browser" not in sys.argv:
         webbrowser.open(url)
 
     def toggle():
         with lock:
-            action("stop" if running("worker") else "start", {})
+            if running("worker"):
+                stop("worker")
+            else:
+                try:
+                    action("start", {"expected_account":kickyt.account_id()})
+                except ValueError:
+                    webbrowser.open(url)
 
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

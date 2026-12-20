@@ -90,3 +90,38 @@ def defer(base, error):
         tmp.replace(marker)
         return Deferred("YouTube kotası veya istek sınırı nedeniyle bekleniyor. "
                         + time.strftime("%d.%m.%Y %H:%M", time.localtime(until)), until)
+
+
+class Rejected(RuntimeError):
+    """A definite refusal. Repeating the same request cannot repair it."""
+    safe_rejection = True
+    reauth = False
+
+
+class LoginRequired(Rejected):
+    reauth = True
+
+
+def rejection(error):
+    if isinstance(error, Rejected):
+        return error
+    from google.auth.exceptions import RefreshError
+    status = getattr(getattr(error, "resp", None), "status", 0)
+    reason = _reason(error)
+    if (isinstance(error, RefreshError) and not error.retryable) or status == 401 or reason in (
+            "authError", "insufficientPermissions", "youtubeSignupRequired"):
+        return LoginRequired("YouTube yetkisi geçersiz. İzlemeyi durdurun, aynı kanalla yeniden giriş yapıp izlemeyi başlatın.")
+    if status in (400, 403, 404, 405, 410, 413, 415, 422):
+        reasons = {
+            "invalidTitle": "Başlık geçersiz.",
+            "invalidDescription": "Açıklama geçersiz.",
+            "invalidTags": "Etiketler geçersiz.",
+            "invalidCategoryId": "Kategori kimliği geçersiz.",
+            "forbiddenPrivacySetting": "Görünürlük ayarına izin verilmedi.",
+            "forbidden": "Kanalın bu işlem için izni yok.",
+            "videoNotFound": "Video bulunamadı.",
+            "playlistNotFound": "Oynatma listesi bulunamadı.",
+        }
+        detail = reasons.get(reason, "Kanal izinlerini ve video bilgilerini kontrol edin.")
+        return Rejected(f"YouTube isteği reddetti (HTTP {status}). {detail} Otomatik tekrar durdu.")
+    return None

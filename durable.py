@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -294,29 +295,82 @@ def _valid_ledger(meta):
     return True
 
 
-def _verify(d, meta, client):
+def _remote_duration(value):
+    # YouTube contentDetails.duration uses ISO 8601, usually whole seconds.
+    match = re.fullmatch(r"P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", str(value))
+    if not match:
+        return None
+    seconds = sum(float(part or 0) * factor for part, factor in zip(match.groups(), (86400, 3600, 60, 1)))
+    return seconds if 0 < seconds < float("inf") else None
+
+
+def _media_proof(path):
+    import media
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("MP4 dosyası eksik.")
+    return {"bytes": path.stat().st_size, "seconds": media.quality(path)["duration"]}
+
+
+def _wait_for_video(d, meta, vid, reason):
+    if meta.get("verification_video") != vid:
+        meta["verification_video"] = vid
+        meta["verification_started"] = time.time()
+    if time.time() - meta.setdefault("verification_started", time.time()) > 48 * 3600:
+        return _review(d, meta, f"YouTube doğrulaması zaman aşımına uğradı ({vid}). {reason}")
+    meta["verify_after"] = time.time() + 120
+    meta["error"] = reason
+    write_meta(d, meta)
+    return False
+
+
+def _verify(d, meta, client, only=None):
     receipts = meta["uploaded"]
     confirmed = meta.setdefault("verified", {})
     for name, vid in receipts.items():
+        if only is not None and name != only:
+            continue
         if not meta.get("youtube_account") or meta.get("selected_privacy") not in ("private", "unlisted", "public"):
             return _review(d, meta, "Beklenen YouTube kanalı veya gizlilik bilgisi eksik.")
-        result = client().videos().list(part="snippet,status,processingDetails", id=vid,
-                                        fields="items(id,snippet/channelId,status,processingDetails/processingStatus)").execute()
+        result = client().videos().list(
+            part="snippet,status,processingDetails,fileDetails,contentDetails", id=vid,
+            fields="items(id,snippet/channelId,status,processingDetails(processingStatus,processingFailureReason),"
+                   "fileDetails/fileSize,contentDetails/duration)").execute()
         item = next((x for x in result.get("items", []) if x.get("id") == vid), {})
-        status = item.get("status", {}).get("uploadStatus")
-        processing = item.get("processingDetails", {}).get("processingStatus")
+        info = item.get("status", {})
+        details = item.get("processingDetails", {})
+        status, processing = info.get("uploadStatus"), details.get("processingStatus")
         if status in ("deleted", "failed", "rejected") or processing in ("failed", "terminated"):
-            return _review(d, meta, f"YouTube işleme hatası: {vid} ({status}, {processing})")
+            reasons = [info.get("rejectionReason"), info.get("failureReason"), details.get("processingFailureReason")]
+            codes = ", ".join(c for c in reasons if isinstance(c, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", c))
+            return _review(d, meta, f"YouTube işleme hatası: {vid} ({status}, {processing}). "
+                           f"Neden: {codes or 'belirtilmedi'}. YouTube Studio üzerinden kontrol edin.")
         if item and (item.get("snippet", {}).get("channelId") != meta["youtube_account"]
-                     or item.get("status", {}).get("privacyStatus") != meta["selected_privacy"]):
+                     or info.get("privacyStatus") != meta["selected_privacy"]):
             return _review(d, meta, f"YouTube kanalı veya gizlilik ayarı farklı: {vid}. Dosyalar korunuyor.")
         if status != "processed" or processing != "succeeded":
-            start = meta.setdefault("verification_started", time.time())
-            if time.time() - start > 48 * 3600:
-                return _review(d, meta, f"YouTube işleme sonucu doğrulanamadı: {vid}")
-            meta["verify_after"] = time.time() + 120
-            write_meta(d, meta)
-            return False
+            return _wait_for_video(d, meta, vid, f"YouTube işleme sonucu bekleniyor ({vid}).")
+        if name not in meta.get("legacy_names", []):
+            size = item.get("fileDetails", {}).get("fileSize")
+            seconds = _remote_duration(item.get("contentDetails", {}).get("duration"))
+            if size is None or seconds is None:
+                return _wait_for_video(d, meta, vid, f"YouTube süre ve orijinal dosya boyutu bekleniyor ({vid}).")
+            proofs = meta.setdefault("media_proofs", {})
+            if name not in proofs:
+                try:
+                    path = d / name
+                    if path.is_symlink() or _hash(path) != meta["manifest"][name]:
+                        return _review(d, meta, f"Yerel video değişti: {name}")
+                    proofs[name] = _media_proof(path)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                    return _review(d, meta, f"Yerel video doğrulanamadı: {name}")
+            proof = proofs[name]
+            if str(size) != str(proof["bytes"]):
+                return _review(d, meta, f"YouTube dosya boyutu farklı ({vid}). Yerel {proof['bytes']} bayt, YouTube {size} bayt.")
+            if abs(seconds - proof["seconds"]) > 1:
+                return _review(d, meta, f"YouTube video süresi farklı ({vid}). Yerel {proof['seconds']:.2f} sn, YouTube {seconds:.2f} sn.")
+        if meta.get("verification_video") == vid:
+            for key in ("verification_video", "verification_started", "verify_after", "error"):
+                meta.pop(key, None)
         if confirmed.get(name) != vid:
             confirmed[name] = vid
             write_meta(d, meta)
@@ -332,7 +386,8 @@ def _stamp(path):
 
 
 def _cleanup(d, meta, client):
-    if (not _valid_ledger(meta) or meta["uploaded"] != meta.get("verified")
+    if (meta.get("legacy_receipts") or meta.get("legacy_names") or meta.get("reconciled")
+            or not _valid_ledger(meta) or meta["uploaded"] != meta.get("verified")
             or not isinstance(meta.get("retain_local"), bool)
             or not isinstance(meta.get("backup_target"), str)):
         return _review(d, meta, "Temizlik için doğrulanmış kayıt eksik.")
@@ -415,6 +470,7 @@ def process(d, cfg, client=None):
         # Verify them remotely without ever deleting the corresponding local files.
         if uploaded:
             meta["legacy_receipts"] = True
+            meta["legacy_names"] = list(uploaded)
             meta.pop("verified", None)
         meta["manifest"] = {v.name: _hash(v) for v in videos}
         receipt = d / ".merge.json"
@@ -452,6 +508,10 @@ def process(d, cfg, client=None):
             if session:
                 import local_vault
                 session = dict(session, uri=local_vault.reveal(session["uri"]))
+            try:
+                meta.setdefault("media_proofs", {})[name] = _media_proof(video)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return _review(d, meta, f"Yükleme öncesi video doğrulanamadı: {name}")
             yt = client()
             meta["in_flight"] = name
             meta["in_flight_title"] = title
@@ -473,7 +533,9 @@ def process(d, cfg, client=None):
                         meta.pop("in_flight_title", None)
                         write_meta(d, meta)
                     raise
-                if name not in sessions or getattr(getattr(exc, "resp", None), "status", None) in (404, 410):
+                if name in sessions and getattr(getattr(exc, "resp", None), "status", None) in (404, 410):
+                    meta["expired_upload"] = name
+                if name not in sessions or meta.get("expired_upload") == name:
                     return _review(d, meta, "Yükleme sonucu belirsiz. Önce YouTube Studio'yu kontrol edin.")
                 raise
             if not vid or vid in uploaded.values():
@@ -484,6 +546,8 @@ def process(d, cfg, client=None):
                 meta.pop(key, None)
             write_meta(d, meta)
             log.info("Yüklendi: https://youtu.be/%s", vid)
+        if i < len(videos) and len(uploaded) < len(videos) and not _verify(d, meta, client, only=name):
+            return
         automation.queue_thumbnail(d, uploaded[name], cfg)
     if "backup_target" not in meta:
         if cfg["backup_dir"]:
@@ -585,7 +649,7 @@ def reconcile(root, key, video_id, revision, client=None):
         m["uploaded"][name] = video_id
         m.get("sessions", {}).pop(name, None)
         m.update(state="merged", reconciled=True)
-        for k in ("in_flight", "in_flight_title", "progress", "error", "review_phase", "upload_retry_at"):
+        for k in ("expired_upload", "in_flight", "in_flight_title", "progress", "error", "review_phase", "upload_retry_at"):
             m.pop(k, None)
         write_meta(d, m)
         return {"ok": True}

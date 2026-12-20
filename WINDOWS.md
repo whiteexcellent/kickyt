@@ -62,3 +62,14 @@ Windows oturumunda otomatik başlangıç varsayılan olarak kapalıdır. Panelde
 ```
 
 Profildeki değerler genel ayarlardan önceliklidir. Kaydettiğiniz değişikliklerin yürürlükteki izlemeye uygulanması için uygun bir zamanda izlemeyi yeniden başlatın. Hız ve kalan süre son ölçümlerden hesaplanan tahminlerdir.
+
+1.3.1 sürümünden itibaren imzalama adımı PFX paketini geçici bellekte açar. Yalnızca geçerlilik süresi içinde olan, kod imzalama kullanım iznine sahip tek bir özel anahtarlı sertifika kabul edilir. Aynı sertifika kullanıcı deposunda zaten varsa işlem durur. İmzalama için temiz bir Windows çalıştırıcısı kullanın. Mevcut anahtarlarınızın üzerine yazmayın.
+
+Kurulum dosyasındaki Windows yayıncı imzasını PowerShell ile kontrol edebilirsiniz.
+
+```powershell
+Get-AuthenticodeSignature -LiteralPath .\KickYT-Setup-x64.exe |
+    Select-Object Status, SignerCertificate, TimeStamperCertificate
+```
+
+`NotSigned` sonucu Windows yayıncı imzasının bulunmadığını gösterir. GitHub kaynak doğrulaması ayrı çalışır. Windows SmartScreen uyarısının kalkacağı garanti edilmez.

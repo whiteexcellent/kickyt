@@ -41,7 +41,7 @@
       <p id="cutSummary" role="status" class="hint">Aralık çubuklarını açmak için süreyi ölçün.</p>
       <label><input type="checkbox" id="extraMute">Sesi kaldır</label>
       <label><input type="checkbox" id="clipNormalize">Ses seviyesini dengele (−16 LUFS)</label>
-      <label><input type="checkbox" id="clipPrivate">Yalnızca bu kesiti gizli YouTube yükleme sırasına ekle</label>
+      <p class="hint" id="clipTarget"></p><label><input type="checkbox" id="clipPrivate">Yalnızca bu kesiti gizli YouTube yükleme sırasına ekle</label>
       <div class="actions"><button id="extraExport">Klibi kaydet</button><button type="button" id="extraReload">Listeyi yenile</button></div>
       <p class="hint" id="clipStatus" role="status"></p>
     </form>
@@ -54,7 +54,9 @@
   mount.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:16px;min-width:0";
   mount.append(get("extrasTemplate").content.cloneNode(true));
   let primary, enabled=false, previous=null, extraDirty=false, savedPrefs="";
-  get("extraPrefs").oninput=()=>{extraDirty=true};
+  let extraRevision=0;
+  window.p2Dirty=()=>extraDirty;
+  get("extraPrefs").oninput=()=>{extraDirty=true;extraRevision++;reflectDirty()};
   async function request(name,body){
     const response=await fetch("/p2/"+name,{method:"POST",headers:{"X-Kickyt":"1"},body:JSON.stringify(body)});
     const result=await response.json();
@@ -75,8 +77,9 @@
   }
   get("extraReload").onclick=loadVideos;
   window.onP2State=s=>{
+    get("clipTarget").textContent=get("activeTarget").textContent;
     const signature=JSON.stringify([s.config.channels,s.config.channel_settings,s.config.schedule,s.config.notifications]);
-    if(primary!==s.config.channel || (!extraDirty && signature!==savedPrefs)){
+    if(!extraDirty && (primary!==s.config.channel || signature!==savedPrefs)){
       savedPrefs=signature;
       extraDirty=false;
       primary=s.config.channel;
@@ -114,12 +117,15 @@
       const notifications=get("extraNotify").checked;
       if(notifications && (!window.Notification || await Notification.requestPermission()!=="granted"))
         throw Error("Bildirimler için tarayıcı izni gerekiyor. Tercihler kaydedilmedi.");
+      const revision=extraRevision;
       await request("settings",{channel:primary,notifications,
         live_channels:get("extraLive").value.split(",").map(x=>x.trim()).filter(Boolean),schedule:start||end?start+"-"+end:"",
         channels:get("extraSlugs").value.split(",").map(x=>x.trim()).filter(Boolean)});
+      if(revision!==extraRevision){status.textContent="Son değişiklikler henüz kaydedilmedi.";return}
       enabled=notifications;
       extraDirty=false;
       savedPrefs="";
+      await refresh();reflectDirty();
       status.textContent="Kaydedildi. Yeni kanallar ve saatler izleme yeniden başlatılınca uygulanır.";
     }catch(e){status.textContent=e.message}
   };
@@ -187,13 +193,15 @@
     if(button.disabled)return;
     if(!selection()){status.textContent="Bitiş, başlangıçtan sonra ve video süresi içinde olmalı.";return}
     const upload=get("clipPrivate").checked;
+    const auth={};
+    if(upload&&!guardTransfer("clip",auth))return;
     if(upload&&!confirm("Bu kesit bağlı YouTube hesabında gizli olarak yükleme sırasına alınsın mı?"))return;
     button.disabled=true;
     status.textContent="Klip hazırlanıyor…";
     try{
       const result=await request("clip",{key:get("extraVideo").value,start:Number(get("clipStart").value),
         end:Number(get("clipEnd").value),mute:get("extraMute").checked,
-        ...(get("clipNormalize").checked?{normalize:true}:{}),...(upload?{private_upload:true,confirm:true}:{})});
+        ...(get("clipNormalize").checked?{normalize:true}:{}),...(upload?{private_upload:true,confirm:true,...auth}:{})});
       get("clipPrivate").checked=false;
       status.textContent=(result.queued?"Gizli yükleme sırada. İzleme çalışırken işlenecek · ":"Kayıt klasörüne kaydedildi · ")+result.file;
     }catch(e){status.textContent=e.message}

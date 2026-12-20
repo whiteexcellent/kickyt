@@ -141,6 +141,13 @@ def upload_media(source, cfg):
     from googleapiclient.http import MediaIoBaseUpload
 
     class AdaptiveUpload(MediaIoBaseUpload):
+        replayable = False
+
+        def has_stream(self):
+            # Google stream slices cannot be rewound by AuthorizedHttp on 401.
+            # getbytes uses our paced source and buffers at most one 8 MiB chunk.
+            return not self.replayable
+
         def chunksize(self):
             return self.current
 
@@ -159,6 +166,9 @@ def upload_media(source, cfg):
 
 
 def next_chunk(request):
+    from google_auth_httplib2 import AuthorizedHttp
+    if isinstance(getattr(request, "http", None), AuthorizedHttp):
+        request.resumable.replayable = True
     before = request.resumable_progress
     start = time.monotonic()
     with awake():
