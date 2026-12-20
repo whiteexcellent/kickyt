@@ -14,7 +14,7 @@ import threading
 import zipfile
 
 ASSET = "KickYT-windows-x64.zip"
-REQUIRED = {"KickYT.exe", "_internal/panel.html", "_internal/p2.html", "_internal/overlay.html",
+REQUIRED = {"KickYT.exe", "_internal/panel.html", "_internal/playlist_picker.html", "_internal/p2.html", "_internal/overlay.html",
             "_internal/sigstore-production.json", "_internal/task_tools.html", "_internal/KickYT-Recovery.exe",
             "_internal/tools/ffmpeg.exe", "_internal/tools/ffprobe.exe",
             "_internal/tools/FFmpeg-LICENSE.txt", "_internal/tools/FFmpeg-SOURCE.txt",
@@ -61,6 +61,12 @@ def probe_ui(ui):
     api = build("youtube", "v3", credentials=AnonymousCredentials(), static_discovery=True)
     try:
         api.videos().list(part="status", id="local")
+        api.channels().list(part="status", mine=True)
+        api.playlists().list(part="snippet", mine=True)
+        api.playlistItems().list(part="id", playlistId="local")
+        api.playlistItems().insert(part="snippet", body={})
+        api.videos().insert(part="snippet,status", body={})
+        api.thumbnails().set(videoId="local")
     finally:
         api.close()
     old_port = ui.PORT

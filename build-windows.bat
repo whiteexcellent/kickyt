@@ -24,6 +24,7 @@ if errorlevel 1 exit /b 1
 "%PY%" -m pip check
 if errorlevel 1 exit /b 1
 "%PY%" -m PyInstaller --clean --onedir --console --hide-console hide-early --name KickYT ^
+ --exclude-module tkinter --exclude-module _tkinter --add-data "playlist_picker.html;." ^
  --runtime-hook windows_media_hook.py --add-data "task_tools.html;." ^
  --add-data "panel.html;." --add-data "p2.html;." --add-data "overlay.html;." ^
  --collect-all streamlink --collect-all streamlink_cli --collect-all curl_cffi ^

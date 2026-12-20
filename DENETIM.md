@@ -1,3 +1,7 @@
+# KickYT 1.3.0
+
+246 yerel test, node test_panel.js ve node test_prefs.js geçti. Panel, Chromium üzerinden 390 ve 1280 piksel genişlikte kontrol edildi. Video testlerinde kısa sentetik klipler kullanıldı.
+
 # KickYT 1.2.2
 
 234 yerel test ve node test_panel.js geçti. Dört saniyelik sentetik klipte HLS kesintisi ve yerel YouTube simülasyonunda yükleme devamı doğrulandı. Gerçek klip testi ertelendi.

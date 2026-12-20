@@ -105,7 +105,10 @@ def run_ffmpeg(d, stage, seconds, args):
     """Consume FFmpeg's real media timestamps without buffering the process output."""
     meter = Meter(d, stage, seconds)
     command = [args[0], "-progress", "pipe:1", "-nostats", *args[1:]]
-    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" and eco(d.parent) else 0
+    saving = eco(d.parent)
+    if saving and stage == "decode" and "-threads:v" in command:
+        command[command.index("-threads:v") + 1] = "1"
+    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" and saving else 0
     with subprocess.Popen(command, stdout=subprocess.PIPE, creationflags=flags) as proc:
         try:
             for line in proc.stdout:
@@ -147,6 +150,8 @@ def _gpu():
             _query, _counter = q, c
             return None
         if pdh.PdhCollectQueryData(_query):
+            pdh.PdhCloseQuery(_query)
+            _query = _counter = None
             return None
 
         class Item(ctypes.Structure):
@@ -184,8 +189,24 @@ def _resources():
     return result
 
 
+_sample_lock = threading.Lock()
+_sample = None
+
+
+def _sample_resources(saving):
+    """Reuse a physical system sample across browser tabs and overlapping requests."""
+    global _sample
+    with _sample_lock:
+        age = 10 if saving else 2
+        if _sample is None or not 0 <= time.monotonic() - _sample[0] < age:
+            values = _resources()
+            _sample = time.monotonic(), values
+        return dict(_sample[1])
+
+
 def snapshot(root):
-    result = dict(eco=eco(root), live=[], days=[], months=[], **_resources())
+    saving = eco(root)
+    result = dict(eco=saving, live=[], days=[], months=[], **_sample_resources(saving))
     try:
         path = _path(root)
         if not path.is_file():
@@ -205,12 +226,17 @@ def snapshot(root):
                 item["remaining"] = (max(0,item["total"]-item["size"])
                                      if item["total"] is not None and item["size"] is not None else None)
                 result["live"].append(item)
+            today = dt.date.today()
+            first_month = today.replace(day=1)
+            for _ in range(11):
+                first_month = (first_month - dt.timedelta(days=1)).replace(day=1)
             result["days"] = [list(r) for r in db.execute(
-                "SELECT * FROM daily WHERE day>=? ORDER BY day",
-                ((dt.date.today()-dt.timedelta(days=29)).isoformat(),))]
+                "SELECT * FROM daily WHERE day BETWEEN ? AND ? ORDER BY day",
+                ((today-dt.timedelta(days=29)).isoformat(),today.isoformat()))]
             result["months"] = [list(r) for r in db.execute(
                 """SELECT substr(day,1,7), sum(downloaded), sum(uploaded) FROM daily
-                GROUP BY 1 ORDER BY 1 DESC LIMIT 12""")][::-1]
+                WHERE day BETWEEN ? AND ? GROUP BY 1 ORDER BY 1""",
+                (first_month.isoformat(),today.isoformat()))]
     except (sqlite3.Error, OSError):
         result["unavailable"] = True
     return result

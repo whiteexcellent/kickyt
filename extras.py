@@ -149,6 +149,10 @@ def export_clip(source, start, end, mute=False, cfg=None, *, normalize=False):
             raise ValueError("Bitiş zamanı video süresini aşıyor.")
         from automation import require_space
         cfg = cfg or {}
+        if normalize:
+            import media
+            if not media.quality(source)["audio"]:
+                raise ValueError("Ses kanalı olmayan klip dengelenemez.")
         estimate = math.ceil(source.stat().st_size * (end - start) / length)
         require_space(source.parent, estimate + 32_000_000, cfg)
         with tempfile.TemporaryDirectory(prefix=".clip-", dir=source.parent) as temp:
@@ -166,6 +170,11 @@ def export_clip(source, start, end, mute=False, cfg=None, *, normalize=False):
             ], source.parent, cfg))
             if abs(_duration(video) - (end - start)) > 0.15:
                 raise RuntimeError("Klip süresi doğrulanamadı.")
+            if normalize or mute:
+                import media
+                output_info = media.quality(video)
+                if output_info["audio"] != normalize:
+                    raise RuntimeError("Klip ses seçimi doğrulanamadı.")
             require_space(source.parent, 0, cfg)
             # The upload queue only considers video_*.mp4.
             output = source.with_name(f"klip_{source.stem[:90]}_{Path(temp).name[6:]}.mp4")

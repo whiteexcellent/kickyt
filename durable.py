@@ -531,7 +531,10 @@ def _playlist(d, meta, client):
         if meta.get("playlist_added", {}).get(vid) == playlist:
             continue
         found = yt.playlistItems().list(part="id", playlistId=playlist, videoId=vid, maxResults=1).execute()
-        if not found.get("items"):
+        items = found.get("items")
+        if not isinstance(items, list) or any(not isinstance(item, dict) or not item.get("id") for item in items):
+            return _review(d, meta, "Liste üyeliği doğrulanamadı. Studio'da listeyi kontrol edin.")
+        if not items:
             if meta.get("playlist_pending") == vid:
                 return _review(d, meta, "Listeye ekleme sonucu belirsiz. Studio'da listeyi kontrol edin.")
             # An ambiguous write is never blindly replayed, even after a crash.

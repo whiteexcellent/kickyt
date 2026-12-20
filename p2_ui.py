@@ -91,7 +91,7 @@ def action(name, data, cfg):
         return {"ok": True}
     if name == "quality":
         path, _ = _source(cfg, data.get("key"))
-        return media.quality(path)
+        return dict(media.quality(path), video_duration=extras._duration(path))
     if name == "clip":
         path, profile = _source(cfg, data.get("key"))
         private = data.get("private_upload", False)

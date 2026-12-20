@@ -30,6 +30,15 @@
         <div><label for="clipStart">Başlangıç (sn)</label><input type="number" min="0" step="0.001" value="0" required id="clipStart"></div>
         <div><label for="clipEnd">Bitiş (sn)</label><input type="number" min="0.001" step="0.001" required id="clipEnd"></div>
       </div>
+      <div id="cutControls" hidden>
+        <label for="cutFrom">Başlangıcı kaydır</label>
+        <input type="range" style="width:100%" min="0" step=".001" id="cutFrom">
+        <label for="cutTo">Bitişi kaydır</label>
+        <input type="range" style="width:100%" min=".001" step=".001" id="cutTo">
+        <div class="actions"><button type="button" id="cutReset">Tüm süre</button>
+          <button type="button" id="cutTrim">İki uçtan 5 sn kırp</button></div>
+      </div>
+      <p id="cutSummary" role="status" class="hint">Aralık çubuklarını açmak için süreyi ölçün.</p>
       <label><input type="checkbox" id="extraMute">Sesi kaldır</label>
       <label><input type="checkbox" id="clipNormalize">Ses seviyesini dengele (−16 LUFS)</label>
       <label><input type="checkbox" id="clipPrivate">Yalnızca bu kesiti gizli YouTube yükleme sırasına ekle</label>
@@ -56,10 +65,12 @@
     try{
       const response=await fetch("/files");
       if(!response.ok)throw Error();
+      const list=await response.json();
       const keep=get("extraVideo").value;
-      const options=(await response.json()).filter(f=>f.state==="done"&&(f.editable??/^video_[0-9]+\.mp4$/.test(f.name)))
+      const options=list.filter(f=>f.state==="done"&&(f.editable??/^video_[0-9]+\.mp4$/.test(f.name)))
         .map(f=>new Option([f.title,f.date,f.name].join(" · "),f.key,false,f.key===keep));
       get("extraVideo").replaceChildren(...(options.length?options:[new Option("Saklanan MP4 yok","")]));
+      if(get("extraVideo").value!==keep)get("extraVideo").onchange();
     }catch{get("clipStatus").textContent="Yerel dosyalara ulaşılamadı."}
   }
   get("extraReload").onclick=loadVideos;
@@ -112,15 +123,41 @@
       status.textContent="Kaydedildi. Yeni kanallar ve saatler izleme yeniden başlatılınca uygulanır.";
     }catch(e){status.textContent=e.message}
   };
+  let length=0;
+  const from=get("clipStart"),to=get("clipEnd"),startBar=get("cutFrom"),endBar=get("cutTo");
+  function clock(seconds){
+    const ms=Math.round(seconds*1000);
+    return [Math.floor(ms/3600000),Math.floor(ms/60000)%60,Math.floor(ms/1000)%60]
+      .map(n=>String(n).padStart(2,"0")).join(":")+"."+String(ms%1000).padStart(3,"0");
+  }
+  function selection(){
+    const a=Number(from.value),b=Number(to.value);
+    const valid=from.value!=="" && a>=0 && b>a && (!length || b<=length);
+    if(length){startBar.value=a;endBar.value=b}
+    get("cutSummary").textContent=valid?clock(a)+" → "+clock(b)+" · Kesit "+clock(b-a)+
+      (length?" · Sondan "+clock(length-b)+" kaldırılacak":""):
+      length?"Başlangıç ve bitişi video süresi içinde seçin.":"Aralık çubuklarını açmak için süreyi ölçün.";
+    return valid;
+  }
+  from.oninput=to.oninput=selection;
+  startBar.oninput=()=>{from.value=Math.min(+startBar.value,Math.max(0,+to.value-.001)).toFixed(3);selection()};
+  endBar.oninput=()=>{to.value=Math.max(+endBar.value,Math.min(length,+from.value+.001)).toFixed(3);selection()};
+  get("cutReset").onclick=()=>{from.value=0;to.value=length;selection()};
+  get("cutTrim").onclick=()=>{from.value=5;to.value=(length-5).toFixed(3);selection()};
   get("extraMute").onchange=()=>{
-    get("clipNormalize").disabled=get("extraMute").checked;
     if(get("extraMute").checked)get("clipNormalize").checked=false;
   };
+  get("clipNormalize").onchange=()=>{
+    if(get("clipNormalize").checked)get("extraMute").checked=false;
+  };
   get("extraVideo").onchange=()=>{
-    get("clipEnd").value="";
-    get("clipStart").value="0";
+    length=0;
+    get("cutControls").hidden=true;
+    to.value="";from.value="0";to.max=from.max="";
     get("clipDetails").textContent="";
     get("clipPrivate").checked=false;
+    for(const id of ["extraMute","clipNormalize"]){get(id).checked=false;get(id).disabled=false}
+    selection();
   };
   get("clipInspect").onclick=async()=>{
     const key=get("extraVideo").value, details=get("clipDetails");
@@ -129,14 +166,26 @@
     try{
       const q=await request("quality",{key});
       if(key!==get("extraVideo").value)return;
+      length=Math.floor(q.video_duration*1000)/1000;
+      to.max=endBar.max=length;from.max=startBar.max=(length-.001).toFixed(3);
+      if(!to.value)to.value=length;
+      get("cutControls").hidden=false;
+      get("cutTrim").disabled=length<=10;
+      for(const id of ["extraMute","clipNormalize"]){
+        get(id).disabled=!q.audio;
+        if(!q.audio)get(id).checked=false;
+      }
+      selection();
       const audio=q.audio?"Ses farkı "+Math.round(1000*q.av_offset)+" ms":"Ses yok";
       details.textContent=[q.width+"×"+q.height,q.fps.toFixed(2)+" FPS",
         (q.bitrate/1e6).toFixed(2)+" Mbit/sn",q.duration.toFixed(3)+" sn",audio].join(" · ");
-    }catch(e){details.textContent=e.message}
+    }catch(e){if(key===get("extraVideo").value)details.textContent=e.message}
   };
   get("extraClip").onsubmit=async event=>{
     event.preventDefault();
     const button=get("extraExport"), status=get("clipStatus");
+    if(button.disabled)return;
+    if(!selection()){status.textContent="Bitiş, başlangıçtan sonra ve video süresi içinde olmalı.";return}
     const upload=get("clipPrivate").checked;
     if(upload&&!confirm("Bu kesit bağlı YouTube hesabında gizli olarak yükleme sırasına alınsın mı?"))return;
     button.disabled=true;

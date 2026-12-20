@@ -1,6 +1,7 @@
 """Read a bounded page from the task database. Never export account or job data in diagnostics."""
 from contextlib import closing
 import json
+from datetime import datetime, timezone
 import shutil
 import sqlite3
 import sys
@@ -71,6 +72,7 @@ def _decode(root,rows):
 
 def diagnostics(root, base):
     stats = {}
+    counts = dict(waiting_space=0, in_flight=0, with_error=0)
     database = root / durable.DATABASE
     status = "empty"
     if database.is_file():
@@ -80,9 +82,20 @@ def diagnostics(root, base):
                 for state,count in con.execute("SELECT state,count(*) FROM jobs GROUP BY state"):
                     key = state if state in ('download','ended','merged','queued','done','recording','verifying','backup','cleanup','skipped','needs_review') else 'other'
                     stats[key] = stats.get(key,0)+count
+                # Use only aggregate integers. Never copy strings, paths or IDs into a report.
+                counts.update(zip(counts, con.execute("""
+                    SELECT count(*) FILTER (WHERE json_extract(payload,'$.waiting_bytes')>0),
+                           count(*) FILTER (WHERE json_extract(payload,'$.in_flight') IS NOT NULL),
+                           count(*) FILTER (WHERE json_extract(payload,'$.error') IS NOT NULL)
+                    FROM jobs WHERE state NOT IN ('done','skipped')""").fetchone()))
         except sqlite3.Error:
             status = "error"
     return dict(version=version.VERSION, platform=sys.platform, database=status, tasks=stats,
+                generated_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                sqlite_version=sqlite3.sqlite_version, queue_summary=counts,
+                paused_downloads=(root / ".downloads-paused").exists(),
+                paused_uploads=(root / ".uploads-paused").exists(),
+                eco=(root / ".eco-mode").exists(),
                 free_bytes=shutil.disk_usage(root if root.exists() else base).free,
                 ffmpeg=bool(shutil.which("ffmpeg")), ffprobe=bool(shutil.which("ffprobe")))
 

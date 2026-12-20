@@ -1,5 +1,6 @@
 """Build-time only. Fetch one immutable upstream Windows archive and retain its notices."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -63,12 +64,44 @@ def install(archive, target):
         stage.rename(target)
 
 
+def _youtube_schema(document):
+    """Keep the service routes used by the desktop client and their transitive models."""
+    if document.get("id") != "youtube:v3":
+        raise ValueError("Beklenmeyen YouTube API tanımı.")
+    routes = {"channels": ("list",), "playlists": ("list",), "playlistItems": ("list", "insert"),
+              "videos": ("list", "insert"), "thumbnails": ("set",)}
+    resources = document["resources"]
+    selected = {}
+    for name, methods in routes.items():
+        resource = resources[name]
+        selected[name] = dict(resource, methods={k: resource["methods"][k] for k in methods})
+    schemas = document["schemas"]
+    used = {}
+    pending = [selected, document["parameters"]]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            ref = value.get("$ref")
+            if ref and ref not in used:
+                used[ref] = schemas[ref]
+                pending.append(used[ref])
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return dict(document, resources=selected, schemas=used)
+
+
 def trim_discovery(runtime):
     """The bundled API client only uses the static YouTube v3 discovery document."""
     folder = runtime / "googleapiclient/discovery_cache/documents"
     if not (folder / "youtube.v3.json").is_file():
         raise ValueError("YouTube API tanımı pakette yok.")
-    removed = 0
+    path = folder / "youtube.v3.json"
+    original = path.read_bytes()
+    compact = json.dumps(_youtube_schema(json.loads(original)), separators=(",", ":")).encode()
+    removed = max(0, len(original) - len(compact))
+    if removed:
+        path.write_bytes(compact)
     for doc in folder.glob("*.json"):
         if doc.name != "youtube.v3.json":
             removed += doc.stat().st_size

@@ -1,0 +1,45 @@
+<div class="row" style="margin-top:8px">
+  <button type="button" id="pickLists">Kanalımdaki listeleri getir</button>
+  <button type="button" id="moreLists" hidden>Daha fazla liste</button>
+</div>
+<select id="ownedLists" hidden aria-label="Kanalın oynatma listeleri"></select>
+<p id="listsHint" class="hint" role="status"></p>
+<script>
+(()=>{
+ const el=id=>document.getElementById(id), field=el("playlist_id"), list=el("ownedLists"),
+       hint=el("listsHint"), refreshLists=el("pickLists"), more=el("moreLists");
+ let page="",account="",seen=new Set();
+ async function load(append){
+  refreshLists.disabled=more.disabled=list.disabled=true;
+  hint.textContent="Listeler alınıyor…";
+  try{
+   const out=await command("playlist-options",append?{page,account}:{});
+   if(!append){
+    list.replaceChildren(new Option("Bir liste seçin",""),new Option("Listeye ekleme","-"));
+    seen.clear();
+   }
+   account=out.account;
+   for(const item of out.lists){
+    if(seen.has(item.id))continue;
+    seen.add(item.id);
+    const visibility=({public:"Herkese açık",private:"Gizli",unlisted:"Liste dışı"})[item.privacy]||"";
+    list.add(new Option([item.title,visibility,item.id].filter(Boolean).join(" · "),item.id));
+   }
+   list.value=seen.has(field.value)?field.value:"";
+   page=out.next;more.hidden=!page;list.hidden=false;
+   hint.textContent=(seen.size?seen.size+" liste gösteriliyor. ":"Bu kanalda liste bulunamadı. ")+
+    (out.can_add?"Değişikliği kaydedin.":"Liste seçerseniz ayarları kaydedip ek izin için tekrar giriş yapın.");
+  }catch(e){
+   hint.textContent=e.message;more.hidden=list.hidden=true;
+  }finally{refreshLists.disabled=more.disabled=list.disabled=false}
+ }
+ refreshLists.onclick=()=>load(false);
+ more.onclick=()=>load(true);
+ list.onchange=()=>{
+  if(!list.value)return;
+  field.value=list.value==="-"?"":list.value;
+  field.dispatchEvent(new Event("input",{bubbles:true}));
+ };
+ field.addEventListener("input",()=>{list.value=seen.has(field.value)?field.value:""});
+})();
+</script>

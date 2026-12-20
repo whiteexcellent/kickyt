@@ -126,6 +126,7 @@ def panel_bytes():
     extra = (desktop.ASSETS / "p2.html").read_text(encoding="utf-8")
     template = template.replace("<!-- OVERLAY -->", (desktop.ASSETS / "overlay.html").read_text(encoding="utf-8"))
     template = template.replace("<!-- TASK_TOOLS -->", (desktop.ASSETS / "task_tools.html").read_text(encoding="utf-8"))
+    template = template.replace("<!-- PLAYLIST_PICKER -->", (desktop.ASSETS / "playlist_picker.html").read_text(encoding="utf-8"))
     return template.replace("<!-- P2 -->", extra).encode()
 
 
@@ -277,6 +278,10 @@ def enqueue(data):
 
 
 def action(name, data):
+    if name == "playlist-options":
+        import playlist_picker
+        require_login()
+        return playlist_picker.options(data)
     if name in ("health", "upload-pause", "queue-backup", "queue-restore", "reconcile", "diagnostics"):
         root = BASE / config()["data_dir"]
         if name == "diagnostics":
@@ -479,7 +484,7 @@ def main():
         import pystray, curl_cffi, googleapiclient.discovery, google_auth_oauthlib.flow
         import windows_smoke
         windows_smoke.probe_ui(sys.modules[__name__])
-        if b"p2mount" not in panel_bytes():
+        if not all(marker in panel_bytes() for marker in (b"p2mount", b"ownedLists")):
             raise RuntimeError("Panel eksik.")
         return
 

@@ -1,22 +1,34 @@
 <section class="wide">
   <style>
+    #machineUsage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+    #machineUsage meter{display:block;width:100%;margin-top:5px;height:12px}
+    #machineUsage label{font-variant-numeric:tabular-nums}
+    #trafficTotals{margin:8px 0;font-size:14px;font-variant-numeric:tabular-nums}
+    @media (max-width:520px){#trafficRows>div{grid-template-columns:6.5em auto}#trafficRows i{grid-row:2;grid-column:1/-1}}
     #meterJobs progress{display:block;width:100%;height:9px;margin:5px 0 12px;accent-color:var(--green)}
     #trafficRows{display:grid;gap:5px;margin-top:12px;max-height:285px;overflow:auto}
     #trafficRows>div{display:grid;grid-template-columns:6.5em minmax(45px,1fr) minmax(128px,auto);gap:8px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums}
     #trafficRows i{height:9px;border-radius:4px;background:var(--line);display:flex;overflow:hidden}
     #trafficRows b{height:100%;background:var(--green)}
     #trafficRows b+b{background:#60b6ff}
+    #machineUsage{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+    #machineUsage meter{display:block;width:100%;margin-top:5px;height:12px}
+    #machineUsage label{font-variant-numeric:tabular-nums}
+    #trafficTotals{margin:8px 0;font-size:14px;font-variant-numeric:tabular-nums}
+    @media (max-width:520px){#trafficRows>div{grid-template-columns:6.5em auto}#trafficRows i{grid-row:2;grid-column:1/-1}}
     #meterJobs p{overflow-wrap:anywhere}
   </style>
   <div class="line"><h2>Aktarım ve sistem</h2><label><input id="ecoSwitch" type="checkbox" disabled>Ekonomik mod</label></div>
-  <div id="machineUsage" class="hint"></div>
-  <p class="hint">Ekonomik mod eşzamanlı indirmeleri sınırlar, ölçüm sıklığını azaltır ve Windows'ta yeni birleştirme işlemlerinin önceliğini düşürür.</p>
+  <div id="machineUsage" class="hint" aria-label="Sistem genelinde kullanım"></div>
+  <div id="resourceInfo" class="hint"></div>
+  <p class="hint">Ekonomik mod eşzamanlı indirmeleri sınırlar, ölçüm sıklığını azaltır ve görüntü doğrulamasında tek çözme iş parçacığı kullanır. Windows'ta yeni birleştirme ve doğrulama işlemlerinin önceliğini düşürür.</p>
   <div id="meterJobs"></div>
   <p id="meterNotice" role="status" class="hint"></p>
   <details id="trafficBox">
     <summary>Kullanılan veri</summary>
     <div class="actions"><button type="button" id="trafficPeriod">Aylık göster</button><span class="hint"><span style="color:var(--green)">↓ İndirilen</span> · <span style="color:#60b6ff">↑ Yüklenen</span></span></div>
-    <p class="hint">Son 30 gün veya son 12 aktif ay. Yalnızca aktarılan VOD parçaları ve onaylanan video baytları ölçülür. Ağ ek yükü ve canlı kayıt dahil değildir.</p>
+    <p class="hint">Son 30 gün veya içinde bulunulan ay dahil son 12 ay. Ölçüm olmayan tarihler gösterilmez. Yalnızca aktarılan VOD parçaları ve onaylanan video baytları ölçülür. Ağ ek yükü ve canlı kayıt dahil değildir.</p>
+    <div id="trafficTotals"></div>
     <div id="trafficRows"></div>
   </details>
 </section>
@@ -66,6 +78,9 @@
   function graph(){
     if(!latest||!el("trafficBox").open)return;
     const rows=monthly?latest.months:latest.days;
+    const down=rows.reduce((sum,r)=>sum+r[1],0),up=rows.reduce((sum,r)=>sum+r[2],0);
+    el("trafficTotals").textContent=rows.length?
+      (monthly?"12 ay":"30 gün")+" · "+readable(down+up)+" toplam · ↓ "+readable(down)+" · ↑ "+readable(up):"";
     const max=Math.max(1,...rows.map(([,a,b])=>a+b));
     el("trafficPeriod").textContent=monthly?"Günlük göster":"Aylık göster";
     el("trafficRows").replaceChildren(...rows.slice().reverse().map(([day,a,b])=>{
@@ -100,13 +115,28 @@
     box.append(node("p",text.join(" · "),"hint"),meter);
     return box;
   }
+  function usage(){
+    const missing=[];
+    el("machineUsage").replaceChildren(...["cpu","ram","gpu"].map(k=>{
+      const n=latest[k],name=k.toUpperCase();
+      const label=node("label",name+" "+(n==null?"—":"%"+format(n)));
+      if(n!=null){
+        const bar=node("meter","");
+        bar.max=100;bar.low=70;bar.high=90;bar.optimum=0;bar.value=n;
+        bar.setAttribute("aria-label",name+" kullanımı");label.append(bar);
+      }else missing.push(name);
+      return label;
+    }));
+    el("resourceInfo").textContent="Sistem geneli"+(latest.gpu==null?"":" · GPU en yoğun motor")+
+      (missing.length?" · Ölçülemeyen göstergeler "+missing.join(", "):"");
+  }
   async function monitor(){
     const initial=sw.checked;
     try{
       if(!document.hidden){
         latest=await send("task-metrics",{});
         if(!pendingEco&&initial===sw.checked){sw.checked=latest.eco;sw.disabled=false}
-        el("machineUsage").textContent=["cpu","ram","gpu"].map(k=>k.toUpperCase()+" "+(latest[k]==null?"—":"%"+format(latest[k]))).join("   ·   ");
+        usage();
         el("meterJobs").replaceChildren(...latest.live.map(jobMeter));
         el("meterNotice").textContent=latest.unavailable?"Ölçüm verisi okunamadı. Aktarımlar etkilenmez.":"";
         graph();
