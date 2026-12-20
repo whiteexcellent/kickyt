@@ -28,7 +28,7 @@ def _account():
                 or not all(scope in token["scopes"] for scope in kickyt.SCOPES)):
             raise ValueError
         if kickyt.SECRETS.exists():
-            installed = json.loads(kickyt.SECRETS.read_text(encoding="utf-8"))["installed"]
+            installed = kickyt.read_client()["installed"]
             if installed["client_id"] != token["client_id"]:
                 raise ValueError
         return token["kickyt_account"]

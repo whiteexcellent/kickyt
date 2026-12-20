@@ -46,7 +46,7 @@ def token_problem():
         return "YouTube kanal kimliği eksik. Hesabı doğrulamak için yeniden giriş yapın."
     if kickyt.SECRETS.is_file():
         try:
-            installed = json.loads(kickyt.SECRETS.read_text(encoding="utf-8"))["installed"]
+            installed = kickyt.read_client()["installed"]
             if installed["client_id"] != token["client_id"]:
                 return "Google istemcisi değişti. YouTube ile yeniden giriş yapın."
         except (ValueError, KeyError, TypeError, OSError):
@@ -387,9 +387,8 @@ def action(name, data):
         if not isinstance(installed, dict) or not all(installed.get(key) for key in ("client_id", "client_secret", "auth_uri", "token_uri")):
             raise ValueError("Bu 'Desktop app' türünde bir client_secret dosyası değil.")
         with durable.worker_lock(BASE / config()["data_dir"]):
-            tmp = kickyt.SECRETS.with_suffix(".json.tmp")
-            tmp.write_bytes(raw)
-            tmp.replace(kickyt.SECRETS)
+            import local_vault
+            local_vault.replace(kickyt.SECRETS, json.dumps(payload))
     else:
         raise ValueError("Bilinmeyen işlem.")
 

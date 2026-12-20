@@ -123,7 +123,9 @@ class DesktopTests(unittest.TestCase):
                     ui.action("secret", data)
                 self.assertFalse(ui.kickyt.SECRETS.exists())
             ui.action("secret", data)
-            self.assertEqual(json.loads(ui.kickyt.SECRETS.read_text()), secret)
+            self.assertEqual(ui.kickyt.read_client(), secret)
+            if __import__("sys").platform == "win32":
+                self.assertTrue(ui.kickyt.SECRETS.read_text().startswith("dpapi:v1:"))
             with ui.durable.worker_lock(ui.BASE / ui.config()["data_dir"]), patch.object(ui.subprocess, "Popen") as spawn:
                 with self.assertRaises(RuntimeError):
                     ui.action("auth", {})

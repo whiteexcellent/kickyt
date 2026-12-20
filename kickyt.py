@@ -71,6 +71,14 @@ def write_meta(d, meta):
     import durable
     durable.write_meta(d, meta)
 
+def read_client(*, migrate=False):
+    raw = SECRETS.read_text(encoding="utf-8-sig")
+    client = json.loads(local_vault.reveal(raw))
+    if migrate and sys.platform == "win32" and not raw.startswith("dpapi:v1:"):
+        local_vault.replace(SECRETS, raw)
+    return client
+
+
 def read_token():
     with _token_lock:
         return json.loads(local_vault.reveal(TOKEN.read_text(encoding="utf-8")))
@@ -663,7 +671,7 @@ def auth():
     scopes = list(SCOPES)
     if settings.get("playlist_id") or any(item.get("playlist_id") for item in settings.get("channel_settings", {}).values()):
         scopes.append(_PLAYLIST_SCOPE)
-    creds = InstalledAppFlow.from_client_secrets_file(str(SECRETS), scopes).run_local_server(
+    creds = InstalledAppFlow.from_client_config(read_client(migrate=True), scopes).run_local_server(
         port=0, authorization_prompt_message="", prompt="consent", access_type="offline")
     if not set(scopes).issubset(creds.granted_scopes or creds.scopes or []):
         raise RuntimeError("Gerekli YouTube izinleri verilmedi. Eski oturum korundu.")
@@ -716,6 +724,8 @@ def main():
     profiles = [dict(profile, _require_auth=True) for profile in extras.channels(cfg)]
     with durable.worker_lock(root):
         _migrate_token()
+        if SECRETS.is_file():
+            read_client(migrate=True)
         durable.recover(root)
         for file in root.glob("*/meta.json"):
             meta = read_meta(file.parent)
