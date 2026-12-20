@@ -26,7 +26,3 @@ Aynı kurulumda yeniden çalıştırmak kayıtlı videoyu denetler. Gönderimden
 Başarılı gizli denemeden sonra ayrı bir işlemde `--verify` komutunu çalıştırın. Doğrulama yeniden yapıldığında `--evidence` çıktısında `counts.upload_intent` bir olarak kalmalı, `counts.recheck` artmalı ve `last_event` değeri `verified_private` olmalıdır. Önceki sürümlerden kalan kayıtların olay geçmişi eksik olabilir.
 
 Özet yalnızca yerel işlem geçmişini okur. Video kimliğini, kanal kimliğini, bağlantı adreslerini veya oturum dosyasını yazdırmaz. Özetin çıkış kodu 0 ise geçmiş okunmuştur. Bunun anlamı doğrulamanın geçtiği değildir. `last_verified_unix` son başarılı kontrolün zamanıdır. `checking` veya `recheck` durumunda en son deneme henüz doğrulanmamıştır. Güncel görünürlük ve işleme durumunu doğrulamak için `--verify` sonucu esas alınır.
-
-## Çevrimdışı sınama
-
-`python -m unittest test_youtube_check -v` komutu gerçek FFmpeg örneği ve yerel HTTP taklidiyle üretimdeki Google yükleme kodunu sınar. İnternete video göndermez. Bu testte başarı, canlı YouTube hesabındaki aktarımın doğrulandığı anlamına gelmez.

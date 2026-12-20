@@ -15,13 +15,12 @@ Kick yayınlarını YouTube kanalınıza aktarmak için yerel bir Windows paneli
 - [Windows paketi ve GitHub Actions](WINDOWS.md) ile derleme ve EXE kontrollerini izleyin. [Uygulama güncellemeleri](UPDATE.md) EXE paketinde varsayılan olarak açıktır ve panelden kapatılabilir. Yayımlanmış kararlı sürümler kullanılır.
 - [Gizli YouTube denemesi](YOUTUBE-TEST.md) ile dört saniyelik videonun doğru kanalda işlendiğini kontrol edin. Test kendiliğinden başlamaz.
 - [Sohbet katmanı](SOHBET.md) saklanan MP4 ve yerel zaman damgalı JSON ile çalışır. Ayrı bir çıktı üretir.
-- [Sekiz saatlik kesinti testi](DAYANIKLILIK.md) ve [kaynak ölçümleri](PERFORMANCE.md) sentetik verilerle yapılmıştır.
 
 ## Yeni sürüme geçiş
 
 Eski aktarıcıyı kapatın ve kayıt klasörünü yedekleyin. Yeni sürümde **YouTube ile giriş yap** düğmesini bir kez daha kullanın. İşleme sonucunu görmek için ek okuma izni gerekir. [Windows paketi ve sistem tepsisi](WINDOWS.md) · [Kuyruk ve otomasyon](OTOMASYON.md)
 
-[Kapak kurtarma](KAPAK.md) · [Denetim sonuçları](DENETIM.md)
+[Kapak kurtarma](KAPAK.md)
 
 ## Hızlı kurulum
 
@@ -74,7 +73,3 @@ python ui.py
 ```
 
 Panel kapalıyken `python kickyt.py auth` ile giriş yapabilir, `python kickyt.py son` ile son yayını aktarabilir veya `python kickyt.py` ile izlemeyi başlatabilirsiniz. Aynı kayıt klasöründe iki aktarıcıyı birlikte çalıştırmayın.
-
-## Test
-
-`python -m unittest discover -v` komutu geçici klasörlerde çalışır. Gerçek YouTube hesabı veya yayın gerektirmez.

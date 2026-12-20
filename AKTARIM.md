@@ -21,7 +21,3 @@ Uyarlama varsayılan olarak açıktır. HLS yanıt hızının ağırlıklı orta
 ## Uyku koruması
 
 Windows'ta VOD verisi alınırken, birleştirme ve ilgili doğrulamalar sırasında, canlı kayıt ve YouTube parçası aktarımı boyunca sistemin hareketsizlik nedeniyle uykuya geçmesini önlemek için geçici istek yapılır. Duraklatılmış VOD beklerken o aktarımın uyku isteği bırakılır. Başka çalışan işler kendi isteklerini tutabilir. Monitör kapanabilir. Kalıcı güç planı ayarları değişmez. Kullanıcının verdiği uyku komutu, kapak kapatma ve sistem ilkeleri öncelikli olabilir.
-
-## Yerel doğrulama
-
-`python -m unittest test_transfer -v` duraklatılmış indirme, yeniden başlatma, aktarım sınırları, YouTube istemcisinin parça sınırları ve hata halinde güç isteğinin geri alınmasını sınar. Windows güç API'si bu testte taklit edilir. Ayrı bir yerel HTTPS denemesinde 1 Mbit/sn sınırıyla toplam 250.000 bayt iki istekte yaklaşık 2,04 saniyede alındı. Bu deneme gerçek Kick hattındaki hızı ölçmez.
