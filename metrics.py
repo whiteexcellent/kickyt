@@ -66,19 +66,20 @@ class Meter:
         self.reset(0)
 
     def reset(self, done, size=None):
-        self.offset = done
+        self.offset = self.high_water = done
         self.base = self.saved = done if size is None else size
         self.started = time.monotonic()
         self.last = None
         self.day = dt.date.today()
 
     def update(self, done, size=None):
-        if not self.active or done < self.offset:
+        if not self.active or done < self.high_water:
             return
         now = time.monotonic()
         if (done < self.total and self.last is not None and self.day == dt.date.today()
                 and now - self.last < (6 if eco(self.d.parent) else 1)):
             return
+        self.high_water = done
         self.last = now
         elapsed = now - self.started
         done = min(self.total, done)
@@ -89,7 +90,8 @@ class Meter:
             size = int(done if size is None else size)
             traffic = max(0, size - self.saved)
             rate = (size-self.base)/elapsed if elapsed >= .1 else None
-            estimate = round(size * self.total / done) if done else None
+            estimate = self.total if self.stage == "upload" else (
+                max(size, round(size * self.total / done)) if done else None)
         try:
             _store(self.d, self.stage, progress, rate, eta, size, estimate, traffic)
             self.saved += traffic
@@ -191,11 +193,17 @@ def snapshot(root):
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=.2)) as db:
             db.row_factory = sqlite3.Row
             now = time.time()
+            paused = {stage for stage, flag in (("download", ".downloads-paused"), ("upload", ".uploads-paused"))
+                      if (Path(root) / flag).exists()}
             for row in db.execute("SELECT * FROM latest WHERE updated>? AND percent<100 ORDER BY updated DESC LIMIT 20",
                                   (now - 120,)):
                 item = dict(row)
-                if now - item["updated"] > 20:
+                item["paused"] = item["stage"] in paused
+                item["stale"] = now - item["updated"] > 20
+                if item["paused"] or item["stale"]:
                     item.update(speed=None, eta=None)
+                item["remaining"] = (max(0,item["total"]-item["size"])
+                                     if item["total"] is not None and item["size"] is not None else None)
                 result["live"].append(item)
             result["days"] = [list(r) for r in db.execute(
                 "SELECT * FROM daily WHERE day>=? ORDER BY day",

@@ -127,13 +127,13 @@ details[open]{border-top:1px solid var(--line);padding-top:12px}
 <div class="actions"><button type="button" id="ytTest">Gizli deneme yükle</button><button type="button" id="ytVerify">Sonucu kontrol et</button></div>
 <p id="ytResult" class="hint" role="status"></p></details></section></div>
 
-<section class="wide" id="downloads"><div class="line"><h2>İndirilenler</h2><div class="actions"><button id="refreshFiles" onclick="files()">Yenile</button><button id="folder">Kayıt klasörünü aç</button></div></div><p class="hint" id="diskHint"></p><ul id="files"></ul></section>
+<section class="wide" id="downloads"><div class="line"><h2>İndirilenler</h2><div class="actions"><button id="refreshFiles" onclick="files()">Yenile</button><button id="folder">Kayıt klasörünü aç</button></div></div><p class="hint" id="diskHint"></p><ul id="files"></ul><div class="actions"><button id="fileNewer" disabled>Daha yeni görevler</button><span id="filePage" class="hint"></span><button id="fileOlder" disabled>Daha eski görevler</button></div></section>
 <div class="wide" id="p2mount"></div>
 <!-- TASK_TOOLS -->
 <!-- OVERLAY -->
 <section class="wide" id="updates"><div class="line"><h2>Güncellemeler</h2><span class="pill" id="version"></span></div>
 <details><summary>Sürüm geçmişi</summary>
-<p><strong>1.2.1</strong> · Uzun video kontrolleri, görev kurtarma, öncelik ve kaynak kullanımı.</p>
+<p><strong>1.2.2</strong> · Dosyalar sayfalara ayrıldı. Büyük arşivlerde geçmiş sorguları azaltıldı.</p><p><strong>1.2.1</strong> · Uzun video kontrolleri, görev kurtarma, öncelik ve kaynak kullanımı.</p>
 <p><strong>1.1.0</strong> · Dahili FFmpeg, indirme duraklatma ve donanım hızlandırma.</p>
 <p><strong>1.0.1</strong> · Otomatik güncelleme ve Windows kurulum paketi.</p>
 <a href="https://github.com/whiteexcellent/kickyt/releases" target="_blank" rel="noopener noreferrer">GitHub sürümlerini aç</a></details>
@@ -313,26 +313,35 @@ $("enqueue").onclick=async()=>{
   await command("queue",{ids,channel,privacy:saved.privacy,start:!on});
   ids.forEach(id=>picks.delete(id));say(ids.length+" yayın sıraya eklendi.");
  }catch(e){say(e.message)}
- finally{sending=false;updateSelection();refresh()}
+ finally{nextArchive=0;sending=false;updateSelection();refresh()}
 };
 function reveal(key){command("reveal",{key}).catch(e=>say(e.message))}
 $("folder").onclick=()=>reveal();
-let lastFilesCheck=0,lastRunning;
-async function files(){
+let lastFilesCheck=0,lastRunning,fileBusy=false,fileCursors=["0"],fileIndex=0,nextFiles="";
+$("fileNewer").onclick=()=>files(fileIndex-1);
+$("fileOlder").onclick=()=>files(fileIndex+1);
+async function files(index=fileIndex){
+ if(fileBusy||index<0)return;
+ const cursor=index>fileIndex?nextFiles:fileCursors[index];
+ if(!cursor)return;
+ fileBusy=true;
  try{
-  const r=await fetch("/files");if(!r.ok)throw Error();
-  const data=await r.json();
+  const r=await fetch("/files?before="+cursor,{signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error();
+  const batch=await r.json(),data=batch.files||[];
+  fileIndex=index;fileCursors[index]=cursor;nextFiles=batch.cursor||"";
+  $("filePage").textContent="Görev sayfası "+(index+1);
+  $("fileNewer").disabled=index===0;$("fileOlder").disabled=!nextFiles;
   $("diskHint").textContent=saved.keep_files?"MP4 dosyaları yükleme sonrasında saklanır.":"YouTube işlemesi doğrulandıktan sonra yerel MP4 silinebilir. Saklamak için ayarlardaki kutuyu işaretleyin.";
   $("files").replaceChildren(...(data.length?data.map(f=>{
    const li=element("li","","vod"),info=element("div",f.title),btn=element("button","Klasörde göster");
    info.append(element("div",[f.date,f.name,gb(f.size),f.name.endsWith(".part")?"Kısmi dosya":f.name.endsWith(".ts")?"Ham kayıt":f.state==="ended"?"Hazırlanıyor":"MP4"].join(" · "),"hint"));
    btn.onclick=()=>reveal(f.key);li.append(info,btn);return li
-  }):[element("li","Bilgisayarda kayıtlı video yok.","hint")]))
- }catch{$("diskHint").textContent="Yerel dosyalara ulaşılamadı."}
+  }):[element("li","Bu görev sayfasında kayıtlı video yok.","hint")]))
+ }catch{$("diskHint").textContent="Yerel dosyalara ulaşılamadı."}finally{fileBusy=false}
 }
-let checking=false;
+let checking=false,nextArchive=0;
 async function archive(){
- if(checking)return;
+ if(checking||Date.now()<nextArchive)return;
  checking=true;
  try{
   const r=await fetch("/archive",{signal:AbortSignal.timeout(9000)});
@@ -356,6 +365,9 @@ async function archive(){
    active.push(box);
   }
   $("transfers").replaceChildren(...active);$("transfers").hidden=!active.length;
+  nextArchive=Date.now()+(a.loading||active.length?2000:30000);
+  estimates.clear();
+  for(const id of seen.keys())if(a.local[id]?.state!=="download")seen.delete(id);
   if(channel!==a.channel)picks.clear();
   channel=a.channel;
   const eligible=new Set();
@@ -479,6 +491,7 @@ async function renderState(){
     $("max_storage_gb").value=s.config.max_storage_gb??0;
     $("archive_pages").value=s.config.archive_pages??20;
   }
+  if(on!==s.running||channel!==saved.channel)nextArchive=0;
   on=s.running;if(!s.queue_error)archive();else updateSelection();$("status").textContent=on?"● Çalışıyor":"Durdu";$("status").className="pill"+(on?" on":"");$("toggle").textContent=on?"Durdur":"Başlat";
   if(!dirty){loadedNext=String(s.next);for(const f of fields)$(f).value=f==="next"?s.next:(s.config[f]??(f==="max_downloads"?1:""));for(const f of checkFields)$(f).checked=!!s.config[f];preview()}
   if(!s.thumb){$("preview").style.backgroundImage="none";$("preview").textContent="Kapak yok"}else{$("preview").style.backgroundImage=`url(/thumb?${s.thumb})`;$("preview").textContent=""}

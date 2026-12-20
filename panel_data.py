@@ -19,12 +19,43 @@ def page(root, number):
         return rows[(number-1)*PAGE_SIZE:number*PAGE_SIZE], number, pages, total
     with closing(sqlite3.connect(dbfile.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as con:
         con.execute("BEGIN")
-        total, = con.execute("SELECT COUNT(*) FROM jobs WHERE state!='skipped'").fetchone()
+        # Never sort full JSON payloads (including old upload sessions) into a temporary table.
+        active, done = con.execute("""SELECT COUNT(*) FILTER(WHERE state NOT IN ('done','skipped')),
+            COUNT(*) FILTER(WHERE state='done') FROM jobs""").fetchone()
+        total = active + done
         pages = max(1, (total + PAGE_SIZE-1)//PAGE_SIZE)
         number = min(max(number,1), pages)
-        rows = con.execute("""SELECT folder,payload FROM jobs WHERE state!='skipped'
-            ORDER BY CASE WHEN state='done' THEN 1 ELSE 0 END, rowid DESC LIMIT ? OFFSET ?""",
-            (PAGE_SIZE,(number-1)*PAGE_SIZE)).fetchall()
+        offset = (number-1)*PAGE_SIZE
+        rows = []
+        if offset < active:
+            rows = con.execute("""SELECT folder,payload FROM jobs
+                WHERE state NOT IN ('done','skipped') ORDER BY rowid DESC LIMIT ? OFFSET ?""",
+                (PAGE_SIZE,offset)).fetchall()
+        if len(rows) < PAGE_SIZE and done:
+            rows += con.execute("""SELECT folder,payload FROM jobs WHERE state='done'
+                ORDER BY rowid DESC LIMIT ? OFFSET ?""",
+                (PAGE_SIZE-len(rows),max(0,offset-active))).fetchall()
+    return _decode(root,rows),number,pages,total
+
+
+def file_batch(root, before=0, folder=None):
+    """Limit filesystem scans per refresh. Keyset cursor is stable across new inserts."""
+    dbfile = root / durable.DATABASE
+    if not dbfile.is_file():
+        jobs = durable.snapshot(root, reverse=True, skip_history=True)
+        return [(d,m) for d,m in jobs if folder is None or d.name == folder], 0
+    with closing(sqlite3.connect(dbfile.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as con:
+        if folder is not None:
+            rows = con.execute("SELECT folder,payload FROM jobs WHERE folder=? AND state!='skipped'", (folder,))
+            return _decode(root, rows), 0
+        records = con.execute("""SELECT rowid,folder,payload FROM jobs
+            WHERE state!='skipped' AND rowid<=? ORDER BY rowid DESC LIMIT ?""",
+            (before or 2**63-1, PAGE_SIZE+1)).fetchall()
+    cursor = records.pop()[0] if len(records) > PAGE_SIZE else 0
+    return _decode(root, ((d,m) for _,d,m in records)), cursor
+
+
+def _decode(root,rows):
     result = []
     for name, payload in rows:
         d = root / name
@@ -36,7 +67,7 @@ def page(root, number):
                 result.append((d,meta))
         except ValueError:
             continue
-    return result,number,pages,total
+    return result
 
 def diagnostics(root, base):
     stats = {}
@@ -54,3 +85,20 @@ def diagnostics(root, base):
     return dict(version=version.VERSION, platform=sys.platform, database=status, tasks=stats,
                 free_bytes=shutil.disk_usage(root if root.exists() else base).free,
                 ffmpeg=bool(shutil.which("ffmpeg")), ffprobe=bool(shutil.which("ffprobe")))
+
+
+def archive_jobs(root, rows):
+    """Return the current archive's jobs plus off-page active transfers."""
+    dbfile = root / durable.DATABASE
+    if not dbfile.is_file():
+        return durable.snapshot(root, skip_history=True)
+    keys = sorted({"vod_" + str(row["id"]) for row in rows})
+    with closing(sqlite3.connect(dbfile.resolve().as_uri()+"?mode=ro", uri=True, timeout=2)) as con:
+        con.execute("BEGIN")
+        data = con.execute("SELECT folder,payload FROM jobs WHERE state='download'").fetchall()
+        for i in range(0, len(keys), 400):
+            batch = keys[i:i+400]
+            placeholders = ",".join("?" for _ in batch)
+            data.extend(con.execute("SELECT folder,payload FROM jobs WHERE state NOT IN ('skipped','download') "
+                                    f"AND folder IN ({placeholders})", batch))
+    return _decode(root, data)

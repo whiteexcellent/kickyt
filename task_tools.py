@@ -228,8 +228,16 @@ def _advice(m):
         return "YouTube Studio’da hedef kanalı ve videoyu doğrulayın. Kimliği eşleştirmeden tekrar yüklemeyin."
     if not (m.get("error") or m["state"] == "needs_review"):
         return ""
+    reason = str(m.get("error") or "").lower()
+    if "15 dakika" in reason or "uzun video" in reason:
+        return "Kanal iznini panelden kontrol edin. Gerekirse youtube.com/verify üzerinden kanalı doğrulayın."
+    if "kota" in reason or "istek sınırı" in reason or "günlük yükleme" in reason:
+        return "YouTube sınırının kalkmasını bekleyin. Yeniden denemek kanal kotasını sıfırlamaz."
+    if "oturum" in reason or "yeniden giriş" in reason or "hesabı değişti" in reason:
+        return "İzlemeyi durdurun. İlk YouTube kanalıyla giriş yapıp izinleri kontrol edin."
     phase = m.get("review_phase", m["state"])
     return {
+        "restored":"Kuyruk yedekten kurtarıldı. Studio geçmişini ve yerel dosyaları karşılaştırın.",
         "download":"Ağ bağlantısını ve yayının hâlâ erişilebilir olduğunu kontrol edin.",
         "ended":"Ham kaydı koruyun. Boş alanı, FFmpeg ve FFprobe kurulumunu kontrol edin.",
         "merged":"YouTube oturumunu, kanalın uzun video iznini ve günlük yükleme sınırını kontrol edin.",
@@ -271,6 +279,8 @@ def _history(root, key, page):
                               state=m["state"], revision=m.get("_revision"), retry=bool(_retry_state(m)),
                               waiting_bytes=m.get("waiting_bytes"), start=start,
                               priority=bool(m.get("priority")), advice=_advice(m),
+                              next_attempt=max((m[k] for k in ("upload_retry_at","retry_at","verify_after")
+                                                if type(m.get(k)) in (int,float) and time.time()<m[k]<253402300800),default=None),
                               elapsed=max(0,end-start) if start else None, seconds=seconds,
                               raw_bytes=sizes.get("ended"), output_bytes=sizes.get("merged"),
                               count=len(events), events=events[-100:]))

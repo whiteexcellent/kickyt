@@ -23,9 +23,21 @@ def _growing(folder):
 def check(folder, need, cfg):
     # Bytes already materialized reduce free space and must not count twice.
     with _lock:
-        held = sum(max(0, target - _growing(other))
-                   for other, target in _active.items() if other != folder)
-        automation.require_space(folder, need + held, cfg)
+        held = 0
+        floor = cfg.get("min_free_gb", 1)
+        quota = cfg.get("max_storage_gb", 0)
+        for other, (target, reserve_floor, limit) in _active.items():
+            if other != folder:
+                held += max(0, target - _growing(other))
+                # A concurrent task may have a more restrictive disk budget.
+                floor = max(floor, reserve_floor)
+                if limit:
+                    quota = min(quota or limit, limit)
+        automation.require_space(folder, need + held, dict(cfg, min_free_gb=floor, max_storage_gb=quota))
+        if folder in _active:
+            # Keep a rolling buffer for live streams after the initial estimate is spent.
+            target, floor, quota = _active[folder]
+            _active[folder] = (max(target, _growing(folder) + need), floor, quota)
 
 
 @contextmanager
@@ -34,7 +46,7 @@ def reserve(folder, need, cfg):
         if folder in _active:
             raise RuntimeError("Görevin disk alanı zaten ayrılmış.")
         check(folder, need, cfg)
-        _active[folder] = _growing(folder) + need
+        _active[folder] = (_growing(folder) + need, cfg.get("min_free_gb", 1), cfg.get("max_storage_gb", 0))
     try:
         yield
     finally:

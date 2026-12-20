@@ -99,7 +99,7 @@ jobs:
           retention-days: 14
 
   release:
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.2.1'))
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.2.2'))
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -156,7 +156,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$GITHUB_REF_NAME" = "$tag"
           else
-            test "$tag" = v1.2.1
+            test "$tag" = v1.2.2
           fi
           signature="Bu sürüm Authenticode ile imzalanmamıştır."
           if [[ "$SIGNED" == true ]]; then
@@ -164,7 +164,7 @@ jobs:
           fi
           gh release create "$tag" KickYT-provenance.sigstore.json KickYT-Setup-x64.exe KickYT-Setup-x64.exe.sha256 KickYT-windows-x64.zip KickYT-windows-x64.zip.sha256 \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KickYT $tag" --latest \
-            --notes "Windows kullanıcı koruması içe aktarılan Google istemci dosyasını da kapsar. Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe pakete dahildir. Kurulum ve ZIP için Sigstore kaynak imzası doğrulandı. $signature Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
+            --notes "Kuyruk, disk rezervasyonu, klip doğrulama, duraklatma ve panel iyileştirmeleri. Windows x64 için KickYT-Setup-x64.exe dosyasını çalıştırın. Taşınabilir kullanım için ZIP paketini açın. FFmpeg ve FFprobe pakete dahildir. Kurulum ve ZIP için Sigstore kaynak imzası doğrulandı. $signature Otomatik güncelleme varsayılan olarak açıktır ve panelden kapatılabilir."
 
   verify:
     needs: release
@@ -190,13 +190,13 @@ jobs:
           for attempt in range(6):
               try:
                   try:
-                      release = updater._latest("1.1.0")
+                      release = updater._latest("1.2.1")
                   except HTTPError as exc:
                       if exc.code not in (403, 429):
                           raise
                       print("Using authenticated release metadata after API limit")
                       data = subprocess.check_output(["gh", "api", updater.API])
-                      release = updater._release(json.loads(data), "1.1.0")
+                      release = updater._release(json.loads(data), "1.2.1")
                   assert release and release.version == updater.VERSION
                   with tempfile.TemporaryDirectory() as tmp:
                       updater._download(pathlib.Path(tmp)/updater.ASSET, release)

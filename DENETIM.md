@@ -1,3 +1,7 @@
+# KickYT 1.2.2
+
+234 yerel test ve node test_panel.js geçti. Dört saniyelik sentetik klipte HLS kesintisi ve yerel YouTube simülasyonunda yükleme devamı doğrulandı. Gerçek klip testi ertelendi.
+
 # KickYT 1.2.0
 
 217 yerel test ve node test_panel.js geçti. Kısa kliplerle çalışıldı. Gerçek Kick klibi ve YouTube yüklemesi bu sürümde doğrulanmadı. Bkz. UZUN-VIDEO.md.

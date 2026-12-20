@@ -273,7 +273,7 @@ def _check_live_timeline(path):
 
 def quality(path):
     output = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
-        "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration,start_time:"
+        "stream=codec_type,codec_name,width,height,sample_rate,channels,avg_frame_rate,r_frame_rate,duration,start_time:"
         "format=duration,bit_rate", "-of", "json", str(path)], timeout=120)
     info = json.loads(output)
     duration = float(info["format"]["duration"])
@@ -293,19 +293,32 @@ def quality(path):
             raise ValueError
     except (ValueError, KeyError, ZeroDivisionError, OverflowError) as exc:
         raise RuntimeError("Çözünürlük, FPS veya bit hızı doğrulanamadı.") from exc
-    offset = None
+    offset = drift = sample_rate = channels = None
     if audio:
         if not all("start_time" in x for x in (audio, video)):
             raise RuntimeError("Ses ve görüntü zaman damgaları eksik.")
         offset = float(audio["start_time"]) - float(video["start_time"])
         if not math.isfinite(offset) or abs(offset) > .25:
             raise RuntimeError("Ses ve görüntü başlangıçları uyuşmuyor.")
-        if all("duration" in x for x in (audio, video)):
-            drift = offset + float(audio["duration"]) - float(video["duration"])
-            if not math.isfinite(drift) or abs(drift) > .5:
-                raise RuntimeError("Ses ve görüntü bitişleri uyuşmuyor.")
+        if not all("duration" in x for x in (audio, video)):
+            raise RuntimeError("Ses ve görüntü bitiş zamanları doğrulanamadı.")
+        drift = offset + float(audio["duration"]) - float(video["duration"])
+        if not math.isfinite(drift) or abs(drift) > .5:
+            raise RuntimeError("Ses ve görüntü bitişleri uyuşmuyor.")
+        try:
+            sample_rate, channels = int(audio["sample_rate"]), int(audio["channels"])
+            if min(sample_rate, channels) <= 0 or not audio.get("codec_name"):
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise RuntimeError("Ses biçimi, örnekleme hızı veya kanal sayısı doğrulanamadı.") from exc
     return dict(duration=duration, width=width, height=height, fps=fps, bitrate=bitrate,
-                audio=bool(audio), codec=video.get("codec_name"), av_offset=offset)
+                audio=bool(audio), codec=video.get("codec_name"), av_offset=offset, av_end_offset=drift,
+                audio_codec=audio.get("codec_name") if audio else None, sample_rate=sample_rate, channels=channels)
+
+
+def _stream_signature(summary):
+    # Stream copy cannot reconcile changes in audio layout on reconnection.
+    return tuple(summary[k] for k in ("width", "height", "codec", "audio", "audio_codec", "sample_rate", "channels"))
 
 
 def _probe(path):
@@ -342,7 +355,7 @@ def download(d, cfg, meta, playlist):
 
 
 def _download(d, cfg, meta, playlist):
-    import automation
+    import disk_leases
     _safe(d, folder=True)
     for name in (".hls.jsonl", "indiriliyor.part", "ham_1.ts"):
         _safe(d / name)
@@ -369,7 +382,7 @@ def _download(d, cfg, meta, playlist):
             if not block or len(block) > SEGMENT_LIMIT or len(block) % 188 or block[::188].strip(b"\x47"):
                 raise RuntimeError("Bozuk veya desteklenmeyen MPEG-TS parçası.")
             row = json.dumps([len(block), hashlib.sha256(block).hexdigest()]).encode() + b"\n"
-            automation.require_space(d, len(block) + len(row), cfg)
+            disk_leases.check(d, len(block) + len(row), cfg)
             stream.write(block)
             _sync(stream)
             log.write(row)
@@ -474,7 +487,7 @@ def merge(d, part_hours):
     size = sum(p.stat().st_size for p in raws)
     _space(d, size)
     inputs = [quality(p) for p in raws]
-    if len({(q["audio"], q["codec"], q["width"], q["height"]) for q in inputs}) != 1:
+    if len({_stream_signature(q) for q in inputs}) != 1:
         raise LiveGapError("Ham parçalarda görüntü veya ses kanalı uyuşmuyor.")
     if not (d / ".hls.jsonl").exists():
         _live_gaps(raws, inputs)
@@ -494,8 +507,7 @@ def merge(d, part_hours):
         _stage(d, stage)
         videos = sorted(stage.glob("video_*.mp4"), key=lambda p: int(p.stem[6:]))
         outputs = [quality(p) for p in videos]
-        if not outputs or any(any(q[k] != inputs[0][k] for k in ("audio", "width", "height", "codec"))
-                              for q in outputs):
+        if not outputs or any(_stream_signature(q) != _stream_signature(inputs[0]) for q in outputs):
             raise RuntimeError("MP4 ses/görüntü doğrulaması başarısız.")
         try:
             for p, q in zip(videos, outputs):

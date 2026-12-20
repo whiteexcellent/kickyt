@@ -90,9 +90,11 @@
   function jobMeter(j){
     const box=node("div","");
     const text=[j.job,stages[j.stage],"%" + format(j.percent)];
-    if(j.size!=null)text.push(readable(j.size)+" / "+(j.stage==="download"?"≈ ":"")+readable(j.total));
+    const estimate=j.stage==="download"?"≈ ":"";
+    if(j.size!=null)text.push(readable(j.size)+(j.total!=null?" / "+estimate+readable(j.total):""));
+    if(j.remaining!=null)text.push("Kalan veri "+estimate+readable(j.remaining));
     if(j.speed!=null)text.push(size(j.speed)+"/sn");
-    text.push(j.eta!=null?"Kalan ≈ "+span(j.eta):"Süre hesaplanıyor");
+    text.push(j.paused?"Duraklatıldı":j.stale?"Yeni ölçüm bekleniyor":j.eta!=null?"Kalan ≈ "+span(j.eta):"Süre hesaplanıyor");
     const meter=node("progress","");
     meter.max=100;meter.value=j.percent;meter.setAttribute("aria-label",text.join(" · "));
     box.append(node("p",text.join(" · "),"hint"),meter);
@@ -139,6 +141,7 @@
     if(t.waiting_bytes)summary.push("Gerekli alan "+size(t.waiting_bytes));
     x.append(node("p",summary.join(" · "),"hint"));
     x.append(node("p",Object.entries(t.seconds).map(([k,v])=>label(k)+" "+span(v)).join(" · "),"hint"));
+    if(t.next_attempt)x.append(node("p","En erken yeniden deneme "+time(t.next_attempt),"hint"));
     if(t.advice)x.append(node("p",t.advice,"hint"));
     if(t.state==="queued"){
       const button=node("button",t.priority?"Önceliği kaldır":"Kanal sırasının başına al");button.type="button";

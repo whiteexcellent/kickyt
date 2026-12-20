@@ -450,6 +450,11 @@ def _snapshot_data(base, previous):
     settings = ("config.json", "youtube-wait.json", "bolum.txt",
                 ".disable-automatic-updates", ".resume-monitor-after-update")
     sources = [(base / name, name) for name in settings if os.path.lexists(base / name)]
+    # Transfer flags belong to the configured data directory, which may be on
+    # a different disk. Preserve their presence without copying auth files.
+    for name in (".uploads-paused", ".downloads-paused", ".eco-mode"):
+        if os.path.lexists(root / name):
+            sources.append((root / name, name))
     if db is not None:
         sources.append((db, durable.DATABASE))
     if not sources:
@@ -464,7 +469,12 @@ def _snapshot_data(base, previous):
             recorded[name] = recovery.digest(path)
             if recovery.digest(data / name) != recorded[name]:
                 raise RuntimeError("Güncelleme öncesi yedek doğrulanamadı.")
-        recovery._write(data / "snapshot.json", {"version": previous, "files": recorded})
+        manifest = {"version": previous, "files": recorded}
+        recovery._write(data / "snapshot.json", manifest)
+        if json.loads((data / "snapshot.json").read_bytes()) != manifest:
+            raise RuntimeError("Yedek dosya listesi doğrulanamadı.")
+        if any(recovery.digest(path) != recorded[name] for path, name in sources):
+            raise RuntimeError("Yedekleme sırasında ayarlar değişti. Güncellemeyi tekrar deneyin.")
         target = base / (".kickyt-data-" + directory.name.split(".kickyt-snapshot-")[1])
         data.rename(target)
         return target

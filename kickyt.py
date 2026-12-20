@@ -123,8 +123,8 @@ def probe(url):
     return None
 
 def open_session(root, channel):
-    for d in sorted(root.iterdir()):
-        if (d / "meta.json").exists() and read_meta(d)["state"] == "recording" and read_meta(d).get("selected_channel") == channel:
+    for d, meta in durable.snapshot(root, ("recording",)):
+        if meta.get("selected_channel") == channel:
             return d
     return None
 
@@ -359,19 +359,25 @@ def vod_cycle(profiles, root):
             rows = [(folder, meta) for folder, meta in durable.snapshot(root, ("download",))
                     if meta.get("selected_channel") == cfg["channel"] and meta.get("retry_at", 0) <= time.time()]
             rows.sort(key=lambda row: (-row[1].get("priority", 0), row[1].get("end_ts", 0)))
-            batches.append([(folder, cfg) for folder, _ in rows])
+            batches.append([(folder, cfg, m.get("priority", 0)) for folder, m in rows])
         except Exception:
             log.exception("%s VOD kuyruğu hatası", cfg["channel"])
     # Round-robin keeps one channel's backlog from occupying every initial slot.
     with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="vod") as pool:
         def run(item):
-            folder, cfg = item
+            folder, cfg, _ = item
             if not transfer.paused(root) and extras.allowed(cfg):
                 try:
                     try_download(folder, cfg)
                 except Exception:
                     log.exception("%s VOD görevi başlatılamadı", folder.name)
-        list(pool.map(run, (item for group in zip_longest(*batches) for item in group if item)))
+        # An explicit priority applies across channels, without spending a
+        # channel's turn among the remaining ordinary items.
+        pending = [item for batch in batches for item in batch if item[2]]
+        pending.sort(key=lambda item: item[2], reverse=True)
+        ordinary = [[item for item in batch if not item[2]] for batch in batches]
+        pending.extend(item for group in zip_longest(*ordinary) for item in group if item)
+        list(pool.map(run, pending))
 
 
 def vod_loop(profiles, root):
@@ -479,6 +485,12 @@ def youtube_health(duration=0, expected=None, *, yt=None, playlist=None):
                 "disallowed": "Kanal uzun videoya kapalı. YouTube Studio’da özellik uygunluğunu ve kısıtlamaları kontrol edin.",
             }.get(status, "15 dakikadan uzun video izni doğrulanamadı. Kanal erişimini yenileyip tekrar kontrol edin.")
             raise PreflightError(message)
+        if playlist:
+            lists = api.playlists().list(part="snippet", id=playlist,
+                                         fields="items(id,snippet/channelId)").execute().get("items", [])
+            if not any(row.get("id") == playlist and row.get("snippet", {}).get("channelId") == owner
+                       for row in lists):
+                raise PreflightError("Oynatma listesi bulunamadı veya bağlı YouTube kanalına ait değil.")
         return {"account": owner, "longUploadsStatus": status}
     except (PreflightError, youtube_policy.Deferred):
         raise
@@ -500,6 +512,8 @@ def upload_file(yt, path, title, cfg, description, session=None, on_update=None)
     """Kesintiye dayanıklı yükleme. session verilirse yarım kalan yerden devam eder."""
     import transfer
     if cfg.get("_durable_upload") and cfg.get("channel"):
+        if transfer.upload_paused(path.parent.parent):
+            raise PreflightError("YouTube yüklemesi duraklatıldı. Panelden devam ettirin.")
         import media as video
         try:
             duration = video.quality(path)["duration"]
@@ -600,7 +614,15 @@ def _upload_media(yt, media, path, title, cfg, description, session, on_update):
                     raise PreflightError("Yükleme oturumu başlatılamadı. Bağlantı yenilendiğinde tekrar denenecek.") from None
                 raise error
             log.warning("Bağlantı hatası, tekrar deneniyor (%s): %s", fails, type(error).__name__)
-            time.sleep(min(2 ** min(fails, 9), 300))
+            delay = min(2 ** min(fails, 9), 300)
+            if root is None:
+                time.sleep(delay)
+            else:
+                # Exit at the next safe checkpoint even during network backoff.
+                for _ in range(delay):
+                    if transfer.upload_paused(root):
+                        break
+                    time.sleep(1)
     return response["id"]
 
 def process(d, cfg, client=None):

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import kickyt
-import durable
+import panel_data
 import automation
 
 lock = threading.Lock()
@@ -110,7 +110,7 @@ def snapshot(cfg):
         result = dict(channel=key[0], loading=entry["loading"], error=entry.get("error"),
                       rows=[r.copy() for r in entry["rows"]])
     local = {}
-    for folder, m in durable.snapshot(kickyt.BASE / cfg["data_dir"], skip_history=True):
+    for folder, m in panel_data.archive_jobs(kickyt.BASE / cfg["data_dir"], result["rows"]):
         if not folder.name.startswith("vod_"):
             continue
         try:

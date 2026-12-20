@@ -226,10 +226,14 @@ def save(data):
         (BASE / "bolum.txt").write_text(str(next_episode))
     # Aktif yüklemeyi kesme. Yeni ayarlar bir sonraki başlatmada okunur.
 
-def local_files():
+def local_files(*, before=None, folder_name=None):
     root = (BASE / config()["data_dir"]).resolve()
     files = []
-    for folder, m in durable.snapshot(root, reverse=True, skip_history=True):
+    if before is None and folder_name is None:
+        rows = durable.snapshot(root, reverse=True, skip_history=True)
+    else:
+        rows, cursor = panel_data.file_batch(root, before, folder_name)
+    for folder, m in rows:
         try:
             if folder.resolve().parent != root:
                 continue
@@ -243,7 +247,7 @@ def local_files():
                                   title=m["title"], date=m["date"], size=size, state=m["state"], editable=task_tools.editable(m,path.name)))
         except (OSError, KeyError, ValueError):
             continue
-    return files
+    return files if before is None else {"files":files, "cursor":str(cursor) if cursor else ""}
 
 
 def reveal(data):
@@ -254,7 +258,7 @@ def reveal(data):
             raise ValueError("Kayıt klasörü henüz oluşmadı.")
         args = [str(root)]
     else:
-        if not any(f["key"] == key for f in local_files()):
+        if not isinstance(key, str) or not any(f["key"] == key for f in local_files(folder_name=key.partition("/")[0])):
             raise ValueError("Dosya taşınmış veya silinmiş. Listeyi yenileyin.")
         args = ["/select,", str(root / key)]
     subprocess.Popen(["explorer.exe", *args])
@@ -414,6 +418,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return self.send(403, {})
         if path == "/files":
+            raw = parse_qs(urlsplit(self.path).query).get("before", [None])[0]
+            if raw is not None:
+                if not (raw.isascii() and raw.isdigit() and len(raw)<=19 and int(raw)<2**63):
+                    return self.send(400, {"error":"Geçersiz dosya sayfası."})
+                return self.send(200, local_files(before=int(raw)))
             return self.send(200, local_files())
         if path == "/archive":
             return self.send(200, archive.snapshot(active_config(config())))

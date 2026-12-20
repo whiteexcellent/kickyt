@@ -100,3 +100,38 @@ class Release12(unittest.TestCase):
             self.assertEqual(task["verified"],{"video_00.mp4":"VID"})
             self.assertEqual((server.sessions,server.privacy,server.got),(1,"private",output.stat().st_size))
             self.assertTrue(src.exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg")
+    def test_hls_clip_resume_through_google_client(self):
+        import media, subprocess
+        from datetime import datetime, timezone
+        cfg = dict(ui.config(), privacy="private", keep_files=True, original_names=False)
+        src = youtube_check._sample(self.base)
+        subprocess.run(["ffmpeg","-v","error","-i",str(src),"-c:v","libx264","-threads","2",
+                        "-preset","ultrafast","-g","60","-c:a","copy","-f","hls","-hls_time","1",
+                        str(self.base/"clip.m3u8")],check=True)
+        calls=[]
+        def fetch(url):
+            path = self.base/url.split("/")[-1]
+            calls.append(path.name)
+            if path.name=="clip1.ts" and calls.count(path.name)==1:
+                raise OSError("offline fixture interruption")
+            return path.read_bytes(),url
+        server=ClipServer()
+        client=build("youtube","v3",http=server,static_discovery=True)
+        with patch.object(kickyt,"account_id",return_value="owner"), patch.object(kickyt,"youtube_client",return_value=client), \
+             patch.object(kickyt,"kick_json",return_value={"data":{"recording_url":"https://clip.invalid/clip.m3u8"}}), \
+             patch.object(kickyt,"download_size",return_value=10000000),patch.object(media,"_get",fetch):
+            d=kickyt.queue_vod(self.root,dict(id="short",_channel_id=1,_end=datetime.now(timezone.utc),duration=4),cfg=cfg)
+            with self.assertRaises(OSError):
+                kickyt.download(d,cfg)
+            durable.recover(self.root)
+            kickyt.download(d,cfg)
+            self.assertEqual(calls.count("clip0.ts"),1)
+            for _ in range(2):
+                kickyt.upload_cycle([cfg],self.root)
+            record=durable.read_meta(d)
+            self.assertEqual(record["state"],"done",record.get("error"))
+            self.assertEqual((server.sessions,server.privacy),(1,"private"))
+            self.assertEqual(record["verified"],record["uploaded"])
+            self.assertEqual(server.got,(d/"video_00.mp4").stat().st_size)
