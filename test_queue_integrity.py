@@ -12,6 +12,7 @@ import queue_backup
 
 class ReceiptGuards(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("media.quality", return_value={"duration":4}))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -27,7 +28,7 @@ class ReceiptGuards(unittest.TestCase):
         self.vid = "ABCDEFGHIJK"
         self.good = dict(id=self.vid, snippet=dict(channelId="owner", title="clip"),
                          status=dict(uploadStatus="processed", privacyStatus="private"),
-                         processingDetails=dict(processingStatus="succeeded"), fileDetails=dict(fileSize="4"))
+                         contentDetails=dict(duration="PT4S"),processingDetails=dict(processingStatus="succeeded"), fileDetails=dict(fileSize="4"))
         self.reply.return_value = {"items": [self.good]}
         sender = patch.object(kickyt, "upload_file", return_value=self.vid)
         self.send = sender.start()
@@ -108,6 +109,7 @@ class ReceiptGuards(unittest.TestCase):
         for i in (20, 100, 11):
             (self.d / f"video_{i}.mp4").write_bytes(b"clip")
         self.send.side_effect = ["one", "two", "three", "four"]
+        self.reply.return_value = {"items":[dict(self.good,id=vid) for vid in ("one","two","three","four")]}
         durable.write_meta(self.d, self.meta)
         self.run_job()
         self.assertEqual([c.args[1].name for c in self.send.call_args_list],

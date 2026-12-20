@@ -11,6 +11,7 @@ import kickyt
 
 class DurableTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("media.quality", return_value={"duration":4}))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -32,7 +33,7 @@ class DurableTests(unittest.TestCase):
     def response(self, status, processing):
         self.client().videos().list().execute.return_value = {"items": [
             {"id": "VID", "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": status},
-             "processingDetails": {"processingStatus": processing}}]}
+             "contentDetails":{"duration":"PT4S"}, "fileDetails":{"fileSize":"4"}, "processingDetails": {"processingStatus": processing}}]}
 
     def run_job(self):
         q.process(self.d, self.cfg, self.client)

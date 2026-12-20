@@ -14,6 +14,7 @@ import task_tools as tools
 
 class TaskTools(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("media.quality", return_value={"duration":4}))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
@@ -26,7 +27,7 @@ class TaskTools(unittest.TestCase):
         self.client = Mock()
         self.client().videos().list().execute.return_value = {
             "items": [{"id": vid, "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": "processed"},
-                       "processingDetails": {"processingStatus": "succeeded"}} for vid in ("A", "B")]
+                       "contentDetails":{"duration":"PT4S"}, "fileDetails":{"fileSize":"6"}, "processingDetails": {"processingStatus": "succeeded"}} for vid in ("A", "B")]
         }
 
     def attempt(self, meta):

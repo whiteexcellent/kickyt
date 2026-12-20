@@ -21,7 +21,7 @@ class ClipServer(Server):
             elif "/videos?" in uri:
                 item = {"id":"VID", "snippet":{"channelId":"owner"},
                         "status":{"privacyStatus":"private","uploadStatus":"processed"},
-                        "processingDetails":{"processingStatus":"succeeded"}}
+                        "contentDetails":{"duration":"PT4S"}, "fileDetails":{"fileSize":str(self.got)}, "processingDetails":{"processingStatus":"succeeded"}}
             else:
                 raise AssertionError(uri)
             return httplib2.Response({"status":"200"}), json.dumps({"items":[item]}).encode()

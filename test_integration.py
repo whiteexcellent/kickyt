@@ -76,7 +76,7 @@ class Pipeline(unittest.TestCase):
             meta["verify_after"] = 0
             kickyt.write_meta(d, meta)
             response.return_value = {"items": [{"id": "remote", "snippet": {"channelId": "owner"}, "status": {"privacyStatus": "private", "uploadStatus": "processed"},
-                                                 "processingDetails": {"processingStatus": "succeeded"}}]}
+                                                 "contentDetails":{"duration":"PT3S"}, "fileDetails":{"fileSize":str((d/"video_00.mp4").stat().st_size)}, "processingDetails": {"processingStatus": "succeeded"}}]}
             kickyt.upload_cycle(self.profiles, self.root)
             self.assertEqual(kickyt.read_meta(d)["state"], "done")
             self.assertFalse(any(d.glob("*.mp4")))
